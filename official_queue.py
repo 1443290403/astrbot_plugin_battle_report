@@ -23,6 +23,8 @@ REFRESH = 240
 GATHER_TIMEOUT = READY_TIMEOUT = 600
 CALL_ALL_COOLDOWN = 1800
 CALL_ALL_CALLBACK = 'battle_report:queue:call_all:v1'
+CALL_ALL_DEFAULT_HOURS = (8, 24)
+BEIJING_TZ = timezone(timedelta(hours=8))
 PLATFORMS = {'qq_official', 'qq_official_webhook'}
 COMMANDS = ('友谊等车帮助', '友谊等车', '进队等车', '发送群号', '解散队伍', '离队', '解散', '人齐了发车', '跑路了再见',
             '我也要等车', '再开一车', '等车帮助', '等车ID', '等车', '蹲车', '呼叫全体')
@@ -32,7 +34,7 @@ _LEGACY_GROUP_NUMBER_RE = re.compile(
 HELP = ('友谊等车流程喵～\n/友谊等车：开车或查看所有队伍\n/再开一车：新增队伍\n'
         '/进队等车 [车号]：加入\n/离队：退出当前队伍\n'
         '/发送群号 群号：通知同车成员并结束该车\n/解散：解散当前队伍\n'
-        '/呼叫全体：由SnowLuma @全体摇人友谊，成功后同群冷却30分钟\n'
+        '/呼叫全体：由SnowLuma @全体摇人友谊，默认北京时间08:00–24:00开放，成功后同群冷却30分钟\n'
         '入队后自动定位你的队伍，不用填写车号。\n'
         '/等车ID 角色或参赛ID：关联原账号，首次用原 QQ /确认关联 确认码\n'
         '每4分钟统一广播；建队10分钟清理，首次满3人重新计10分钟并提醒接友谊。\n'
@@ -52,6 +54,27 @@ class QueueSendError(RuntimeError):
                     break
             self.platform_message = str(result.get('message') or result.get('msg') or '')[:500]
         super().__init__('QQ 官方消息发送未确认' + (f'，错误码 {self.code}' if self.code is not None else ''))
+
+
+class CallAllClosed(ValueError):
+    """An official send reached the end of the open hours during its checks."""
+
+
+def call_all_closed_message(now, config=None):
+    """未到开放时段时返回提示，起始整点包含在内，结束整点不包含。"""
+    start, end = CALL_ALL_DEFAULT_HOURS
+    if config is not None:
+        configured_start = config.get('call_all_start_hour', start)
+        configured_end = config.get('call_all_end_hour', end)
+        if (type(configured_start) is int and 0 <= configured_start < 24
+                and type(configured_end) is int and 1 <= configured_end <= 24
+                and configured_start != configured_end):
+            start, end = configured_start, configured_end
+    hour = datetime.fromtimestamp(now, BEIJING_TZ).hour
+    allowed = start <= hour < end if start < end else hour >= start or hour < end
+    if allowed:
+        return None
+    return f'呼叫全体开放时段为北京时间 {start:02d}:00–{end:02d}:00，请在开放时段重新发起喵。'
 
 
 def require_receipt(result):
@@ -89,7 +112,7 @@ def parse_command(text):
 
 
 def day_key(now):
-    return datetime.fromtimestamp(now, timezone(timedelta(hours=8))).strftime('%Y-%m-%d')
+    return datetime.fromtimestamp(now, BEIJING_TZ).strftime('%Y-%m-%d')
 
 
 def input_text(text, show):
@@ -153,9 +176,10 @@ def keyboard(car=None, *, show_call_all=True):
 
 
 class WaitingQueues:
-    """send(scope, text, keyboard, reply) 与 profile/bind 回调均由插件注入。"""
+    """插件注入消息发送及身份回调，发送可接收 plain 或 call_all 标志。"""
 
-    def __init__(self, path, send, profile, bind, *, proactive=True, clock=time.time, log=None):
+    def __init__(self, path, send, profile, bind, *, proactive=True, clock=time.time, log=None,
+                 call_all_closed=call_all_closed_message):
         self.path = Path(path)
         self.send = send
         self.profile = profile
@@ -163,6 +187,7 @@ class WaitingQueues:
         self.proactive = proactive
         self.clock = clock
         self.log = log
+        self.call_all_closed = call_all_closed
         self.locks = {}
         self.state = {'version': 2, 'rooms': {}}
         if self.path.exists():
@@ -383,7 +408,7 @@ class WaitingQueues:
             raise ValueError('你还没有加入队伍喵。')
         return found[0]
 
-    async def emit(self, scope, room, text, buttons=None, *, plain=False):
+    async def emit(self, scope, room, text, buttons=None, *, plain=False, call_all=False):
         now = self.clock()
         reply = {}
         passive = room.get('reply_id') and now - room['reply_at'] < 290 and room['reply_seq'] < 4
@@ -394,8 +419,10 @@ class WaitingQueues:
                 room['reply_seq'] += 1
                 reply = {'msg_id': room['reply_id'], 'msg_seq': room['reply_seq']}
         # 不在模块内重试单次接口请求；已持久化提醒失败后留在 outbox。
-        result = (await self.send(scope, text, buttons, reply, plain=True) if plain
-                  else await self.send(scope, text, buttons, reply))
+        options = {'plain': True} if plain else {}
+        if call_all:
+            options['call_all'] = True
+        result = await self.send(scope, text, buttons, reply, **options)
         return require_receipt(result)
 
     async def flush(self, scope, room, force=False):
@@ -421,9 +448,10 @@ class WaitingQueues:
                 with self.edit():
                     room['outbox'] = [n for n in room['outbox'] if n['id'] != notice['id']]
 
-    async def panel(self, scope, room, car=None, *, announcement='', hide_call_all=False):
+    async def panel(self, scope, room, car=None, *, call_all=False):
         now = self.clock()
-        sections = ([announcement] if announcement else []) + ['**友谊等车**']
+        sections = ['<qqbot-at-everyone />\n来打友谊喵！发送 /友谊等车 查看或创建队伍，一起接友谊～'] if call_all else []
+        sections.append('**友谊等车**')
         for car in room['cars']:
             remaining = max(0, int(car['deadline'] - now))
             cleanup = f'{remaining // 60}分{remaining % 60:02}秒'
@@ -439,10 +467,13 @@ class WaitingQueues:
                             + '　'.join(members or ['暂无成员']))
         if not room['cars']:
             sections.append('当前没有队伍喵。')
-        return await self.emit(scope, room, '\n\n'.join(sections),
-                               keyboard(show_call_all=not hide_call_all and now >= room.get('call_all_until', 0)))
+        show_call_all = not call_all and now >= room.get('call_all_until', 0) and not self.call_all_closed(now)
+        return await self.emit(scope, room, '\n\n'.join(sections), keyboard(show_call_all=show_call_all),
+                               call_all=call_all)
 
-    async def execute(self, scope, action, raw, uid, name, msg_id):
+    async def execute(self, scope, action, raw, uid, name, msg_id, *, requested_at=None):
+        if action == '呼叫全体' and requested_at is None:
+            requested_at = self.clock()
         async with self.lock(scope):
             key = self.key(scope)
             if key not in self.state['rooms']:
@@ -473,13 +504,17 @@ class WaitingQueues:
                 if action == '呼叫全体':
                     if args:
                         raise ValueError('用法喵：/呼叫全体')
-                    remaining = math.ceil(room.get('call_all_until', 0) - self.clock())
+                    now = self.clock()
+                    closed = self.call_all_closed(now) or self.call_all_closed(requested_at)
+                    if closed:
+                        raise CallAllClosed(closed)
+                    remaining = math.ceil(room.get('call_all_until', 0) - now)
                     if remaining > 0:
                         raise ValueError(f'呼叫全体冷却中，还需{remaining // 60}分{remaining % 60:02}秒喵。')
                     try:
-                        await self.panel(scope, room, announcement='<qqbot-at-everyone />\n'
-                                         '来打友谊喵！发送 /友谊等车 查看或创建队伍，一起接友谊～',
-                                         hide_call_all=True)
+                        await self.panel(scope, room, call_all=True)
+                    except CallAllClosed:
+                        raise
                     except Exception as error:
                         if self.log:
                             self.log.exception('QQ 官方等车呼叫全体发送失败，未进入冷却且不自动重试')

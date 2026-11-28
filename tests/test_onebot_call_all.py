@@ -32,12 +32,12 @@ def test_confirmed_delivery_cooldown_shared_by_users_and_survives_restart(tmp_pa
     {'message_id': 'bad'}, {'retcode': 100, 'message_id': 23},
     {'status': 'failed', 'message_id': 23}, TimeoutError(), RuntimeError('权限不足')])
 def test_failed_send_allows_new_explicit_retry_but_never_replays_same_event(tmp_path, result):
-    service = OneBotCallAll(tmp_path / 'call.json')
+    service = OneBotCallAll(tmp_path / 'call.json', clock=lambda: 0)
     send = AsyncMock(side_effect=[result, {'status': 'ok', 'data': {'message_id': '789'}}])
     async def run():
         assert '未进入冷却' in await service.execute(SCOPE, 'event-1', send)
         assert await service.execute(SCOPE, 'event-1', send) is None
-        restarted = OneBotCallAll(service.path)
+        restarted = OneBotCallAll(service.path, clock=lambda: 0)
         assert await restarted.execute(SCOPE, 'event-1', send) is None
         assert await restarted.execute(SCOPE, 'event-2', send) is None
         assert send.await_count == 2
@@ -46,7 +46,7 @@ def test_failed_send_allows_new_explicit_retry_but_never_replays_same_event(tmp_
 
 
 def test_parallel_requests_only_send_once_and_scopes_are_isolated(tmp_path):
-    service = OneBotCallAll(tmp_path / 'call.json')
+    service = OneBotCallAll(tmp_path / 'call.json', clock=lambda: 0)
     send = AsyncMock(return_value={'message_id': 123})
     async def run():
         results = await asyncio.gather(*(service.execute(SCOPE, str(i), send) for i in range(5)))
@@ -74,7 +74,7 @@ def test_event_must_be_persisted_before_send_and_missing_id_does_not_send(tmp_pa
 
 
 def test_cancellation_does_not_set_cooldown_and_no_automatic_retry(tmp_path):
-    service = OneBotCallAll(tmp_path / 'call.json')
+    service = OneBotCallAll(tmp_path / 'call.json', clock=lambda: 0)
     send = AsyncMock(side_effect=asyncio.CancelledError)
     async def run():
         with pytest.raises(asyncio.CancelledError):

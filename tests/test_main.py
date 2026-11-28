@@ -386,6 +386,8 @@ def test_automatic_and_manual_scores_share_a_draft_when_history_lags(plugin_modu
 @pytest.fixture
 def callback_setup(plugin_module, tmp_path):
     obj = plugin(plugin_module, tmp_path)
+    obj._get_onebot_call_all().clock = lambda: 0
+    obj._get_waiting_queues().clock = lambda: 0
     source = SimpleNamespace(appid='app-A', meta=lambda: SimpleNamespace(name='qq_official', id='official-A'),
         client=SimpleNamespace(intents=0, _connection=None, api=SimpleNamespace(
             on_interaction_result=AsyncMock(return_value={}), post_group_message=AsyncMock())))
@@ -432,6 +434,7 @@ def test_callback_button_sends_via_onebot_without_user_message_and_shares_comman
         assert '冷却中' in ev.send.await_args.args[0]
         assert bot.call_action.await_count == 4
         obj._onebot_call_all = None
+        obj._get_onebot_call_all().clock = lambda: 0
         await source.client.on_interaction_create(payload('after-restart'))
         assert source.client.api.on_interaction_result.await_args.kwargs['code'] == 0
         assert bot.call_action.await_count == 6
@@ -537,6 +540,36 @@ def test_callback_cooldown_hides_button_in_subsequent_official_panels(callback_s
         rows = source.client.api.post_group_message.await_args.kwargs['keyboard']['content']['rows']
         assert rows[-1]['buttons'][0]['id'] == 'call_all'
     asyncio.run(run())
+
+
+@pytest.mark.parametrize('boundary', ['opening_during_ack', 'closing_during_login'])
+def test_callback_respects_open_hours_on_both_sides_of_target_verification(callback_setup, boundary):
+    obj, source, bot, _, payload = callback_setup
+    opening = boundary == 'opening_during_ack'
+    now = [-1 if opening else 16 * 3600 - 1]
+    service = obj._get_onebot_call_all()
+    service.clock = lambda: now[0]
+
+    async def ack(**kwargs):
+        if opening:
+            now[0] = 0
+        return {}
+
+    async def call(action, **kwargs):
+        if action == 'get_login_info':
+            if not opening:
+                now[0] = 16 * 3600
+            return {'user_id': 90001}
+        assert kwargs['message'][0]['type'] == 'text'
+        assert '北京时间 08:00–24:00' in kwargs['message'][0]['data']['text']
+        return {'message_id': 77}
+
+    source.client.api.on_interaction_result.side_effect = ack
+    bot.call_action.side_effect = call
+    asyncio.run(source.client.on_interaction_create(payload()))
+    source.client.api.on_interaction_result.assert_awaited_once_with(interaction_id='interaction-1', code=0)
+    assert [c.args[0] for c in bot.call_action.await_args_list] == ['get_login_info', 'send_group_msg']
+    assert service.remaining(('snow-A', '90001', '100001')) == 0
 
 
 @pytest.mark.parametrize('change', ['route', 'target_permission', 'source_permission', 'ban', 'disabled'])
@@ -3002,6 +3035,7 @@ def test_platform_denied_queue_aliases_are_silent_before_services(official_waiti
 @pytest.mark.parametrize('template', ['', 'approved-template'])
 def test_call_all_uses_native_official_markdown_and_selected_permission(official_waiting, platform_name, template):
     obj, ev, api, platform = official_waiting
+    obj._get_waiting_queues().clock = lambda: 0
     ev.get_platform_name = lambda: platform_name
     platform.meta = lambda: SimpleNamespace(name=platform_name)
     ev.get_message_str = lambda: '/呼叫全体'
@@ -3038,6 +3072,7 @@ def test_call_all_uses_native_official_markdown_and_selected_permission(official
 ])
 def test_call_all_official_send_failure_has_no_cooldown_and_explicit_retry_works(official_waiting,platform_name,template,failure):
     obj,ev,api,platform=official_waiting
+    obj._get_waiting_queues().clock = lambda: 0
     ev.get_platform_name=lambda:platform_name
     platform.meta=lambda:SimpleNamespace(name=platform_name)
     ev.get_message_str=lambda:'/呼叫全体'
@@ -3061,6 +3096,27 @@ def test_call_all_official_send_failure_has_no_cooldown_and_explicit_retry_works
         rows=api.post_group_message.await_args.kwargs['keyboard']['content']['rows']
         assert all(b['id']!='call_all' for r in rows for b in r['buttons'])
     asyncio.run(run())
+
+
+def test_official_call_all_rechecks_open_hours_after_final_group_check(official_waiting):
+    obj, ev, api, _ = official_waiting
+    ev.get_message_str = lambda: '/呼叫全体'
+    set_platform_commands(obj, ev, ['呼叫全体'])
+    now = [16 * 3600 - 1]
+    service = obj._get_waiting_queues()
+    service.clock = lambda: now[0]
+
+    async def check_ban(group_id):
+        if obj.db.get_group_ban.await_count > 1:
+            now[0] = 16 * 3600
+        return False
+
+    obj.db.get_group_ban.side_effect = check_ban
+    asyncio.run(obj.official_queue_cmd(ev))
+    api.post_group_message.assert_awaited_once()
+    text = api.post_group_message.await_args.kwargs['markdown']['content']
+    assert '北京时间 08:00–24:00' in text and '<qqbot-at-everyone' not in text
+    assert not service.room(('platform-A', 'app-A', 'group-openid')).get('call_all_until')
 
 
 @pytest.mark.parametrize('platform', ['qq_official', 'aiocqhttp'])
@@ -3166,6 +3222,7 @@ def test_onebot_command_guard_leaves_normal_chat_untouched(plugin_module, text):
 @pytest.mark.parametrize('text', ['/呼叫全体', '呼叫全体'])
 def test_call_all_defaults_to_onebot_without_needing_an_at_or_wake_prefix(plugin_module, tmp_path, text):
     obj = plugin(plugin_module, tmp_path)
+    obj._get_onebot_call_all().clock = lambda: 0
     obj._get_waiting_queues = Mock(side_effect=AssertionError('must not use official room'))
     ev = event(text, messages=[plugin_module.Plain(text=text)])
     ev.get_platform_name = lambda: 'aiocqhttp'
@@ -3185,6 +3242,41 @@ def test_call_all_defaults_to_onebot_without_needing_an_at_or_wake_prefix(plugin
         await obj.official_queue_cmd(ev)
         assert ev.bot.call_action.await_count == 1
         assert '冷却中' in ev.send.await_args.args[0]
+    asyncio.run(run())
+
+
+def test_onebot_call_all_uses_configured_window_without_extending_cooldown(plugin_module, tmp_path):
+    obj = plugin(plugin_module, tmp_path)
+    obj.config.update(call_all_start_hour=9, call_all_end_hour=10)
+    now = [3599]
+    service = obj._get_onebot_call_all()
+    service.clock = lambda: now[0]
+    ev = event('/呼叫全体')
+    ev.get_platform_name = lambda: 'aiocqhttp'
+    ev.get_platform_id = lambda: 'snowluma-A'
+    ev.get_self_id = lambda: '90001'
+    ev.message_obj = SimpleNamespace(message_id='before-opening')
+    ev.bot.call_action.return_value = {'message_id': 77}
+
+    async def run():
+        await obj.official_queue_cmd(ev)
+        assert '09:00–10:00' in ev.send.await_args.args[0]
+        ev.bot.call_action.assert_not_awaited()
+
+        now[0] = 7199
+        ev.message_obj.message_id = 'before-closing'
+        await obj.official_queue_cmd(ev)
+        ev.bot.call_action.assert_awaited_once()
+        room = service.state['rooms'][service.key(('snowluma-A', '90001', '100'))]
+        assert room['until'] == 8999
+
+        now[0] = 7200
+        ev.message_obj.message_id = 'after-closing'
+        await obj.official_queue_cmd(ev)
+        assert '09:00–10:00' in ev.send.await_args.args[0]
+        ev.bot.call_action.assert_awaited_once()
+        assert room['until'] == 8999
+
     asyncio.run(run())
 
 

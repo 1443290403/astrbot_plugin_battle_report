@@ -1,6 +1,6 @@
 # 战队对战战报插件 —— 需求文档（REQUIREMENTS.md）
 
-> 对应版本：`1.37.1`｜数据库 `SCHEMA_VERSION = 22`｜自动记分核对：2026-11-28
+> 对应版本：`1.37.2`｜数据库 `SCHEMA_VERSION = 22`｜呼叫全体时段核对：2026-11-29
 > 代码基准：本目录（`battle-report/`）当前工作区
 
 ---
@@ -446,6 +446,8 @@ WebUI 三 Tab：本地上传（首位、默认打开）、核对（第二位）�
 核对结果GET在原分类记录上按胜负过滤后再分页，不重抓网站、不重算完整分类统计；任一侧记录命中就保留整组对照。网站侧用winner/loser（新JSON增加loser），旧历史无loser时按已解析双方与展示胜方判断，无法判断则只在全部显示；本地侧按原核对展示胜方。上方统计及JSON下载仍保留完整任务范围，UI标明列表筛选状态。不得因筛选拆散不一致的双方原文，也不得写入本地比赛、指纹或人工发送标记。
 
 **冷却剩余时间消息（v1.36.2，覆盖旧code2反馈）：** QQ互动回应只提供固定code，无自定义弹窗文案。冷却点击改为code0确认接收，沿OneBotCallAll.execute持久事件去重后取得冷却提示；不调用全体发送回调。抽出verify_target供真正呼叫和冷却文字发送共同使用，保留指定账号登录核验、映射/连接/权限/DB/源和目标禁群复核。冷却分支在核验后重取remaining并共用onebot_call_all.cooldown_message格式，typed text仅发送“呼叫全体冷却中，还需X分YY秒喵。”，不含at/reply，不改变until。点击时记录was_cooling并以status_only传给同一房间锁内的execute；即使ACK或核验期间到期，也只回冷却已结束、可再次点击，不自动调用全体；真正全体发送失败沿原失败提示，不重新核验/重试全体。提示发送异常仅日志，不自动重发，原成功消息回执才开始冷却的规则不变。新面板隐藏、旧面板回调、手动命令共享同份状态，无配置/SQL/JSON迁移。
+
+**呼叫全体开放时段（v1.37.2）**。`call_all_closed_message` 按固定 UTC+8 判断起点包含、终点排除的每日整点区间，默认 08:00–24:00。`24` 为次日 00:00，结束早于开始时跨午夜，起止相同或非法配置回到默认。映射按钮、SnowLuma 指令与官方指令都检查请求时刻和发送前时刻，核验或等待期间跨越边界时只提示时段。映射按钮沿用 code 0 接收确认、目标账号复核和纯文本提示，拒绝时不进入发送回执后的冷却。新面板在非开放时段或冷却中隐藏呼叫按钮。队列通知和已有冷却时间继续按原逻辑运行。
 
 **互动回应格式兼容（v1.36.1）：** 用户现场已收到SDK互动事件、通过映射与前置权限，但acknowledge以“QQ互动回应未确认”阻断，未调用OneBot且未进入冷却。按实际qq-botpy1.2.1 _handle_response复现：HTTP成功码200/202/204中，非精确application/json的Content-Type会走text，204无正文为''，application/json; charset=utf-8会返回JSON字符串；旧版只允许None/字典而误判。新增validate_ack_response：None/空白字符串成功，非空字符串解析为JSON对象，字典的code/err_code/retcode只允许整数0或文本0；失败状态、非零/无效码、无效文本/非对象仍拒绝。SDK抛出的HTTP错误/网络异常/超时不转换为成功；原3秒ACK限时、一次回应、幂等、权限/群/账号复核与成功消息ID才计冷却不变。ACK成功只新增不含响应原文的INFO日志，不据此宣称全体已送达。旧群映射与状态无需迁移。
 
@@ -1397,6 +1399,7 @@ WHERE d.score_a = 0 AND d.score_b = 0 AND m.winner <> ''
 | `min_duels` | 3 | F-04 单份战报最少对局数，低于即拒收。**与 `min_games` 是两件事**：一个是提交前置条件，一个是排名门槛 |
 | `trend_chart_width` / `height` | 960 / 480 | F-07 图片尺寸 |
 | `official_queue_enabled` | true | F-39 官方群等车指令及后台定时任务；F-43 SnowLuma呼叫全体总开关 |
+| `call_all_start_hour` / `call_all_end_hour` | 8 / 24 | F-43、F-52 呼叫全体统一时段，按北京时间整点，同一份判定用于发送与按钮展示 |
 | `official_queue_proactive` | true | F-39 超过被动时限/额度时用已授权的主动消息 |
 | `official_queue_markdown_template_id` | 空 | F-39 留空为原生 Markdown，否则为审核模板 ID |
 | `official_queue_markdown_param` | content | F-39 审核模板正文变量名 |

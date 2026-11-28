@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.37.1-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.37.2-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -65,7 +65,7 @@
 | 解散自己所在队伍 | “解散队伍”或 `/解散`，无需车号，仅本车成员可操作 |
 | 关联原账号 | `/等车ID "示例 玩家"`；原 QQ 在 SnowLuma 用 `/确认关联 确认码` 确认 |
 | 查看操作流程 | `/等车帮助`、`/帮助 等车` |
-| @全体成员摇人友谊 | “呼叫全体”或 `/呼叫全体`，同群冷却30分钟 |
+| @全体成员摇人友谊 | “呼叫全体”或 `/呼叫全体`，默认北京时间 08:00–24:00 开放，同群冷却30分钟 |
 
 - 入队后自动识别本人队伍：`/离队`、`/解散` 都不填车号，`/发送群号 123456789` 只填目的群号。只有加入指定队伍时才需选车次；不指定时自动选队。旧 `/跑路了再见`、`/解散队伍` 继续兼容。
 - **建队后 10 分钟清理，仅首次凑满 3 人时重新起算 10 分钟。** 首次满员通知 @ 当时 3 位成员并提醒接友谊。之后进队、离队、降至不足 3 人或再次满员都不延长截止时间。
@@ -78,6 +78,8 @@
 - 发车时先发带真实 @ 的集合通知，再单独发送**纯数字普通文本群号**，不使用会填入输入框并 @bot 的指令链接。数字的下划线和号码操作弹层由 QQ 客户端自行识别，尚未进行真实 QQ 客户端验证。通知每个收件人只保留一个原生 @，删除额外的昵称填入链接。点击原生标签后的行为由 QQ 客户端处理，不保证自动填入消息框。
 - 保留 `/等车`、`/蹲车`、`/我也要等车`、`/人齐了发车`、`/友谊等车帮助` 等旧入口。身份关联仍按 AppID 验证原 QQ，不改变角色/参赛 ID 归属；账号管理和其他功能继续在 SnowLuma 使用。
 - 队列存档自动从 JSON v1 升至 v2，保留成员、token、关联和待发提醒；旧截止不被重新延长，最长剩余 10 分钟。提醒持久化后发送，失败每 4 分钟或新交互时补发。MySQL schema 仍为 v20。
+
+- 呼叫全体的按钮和手动指令共用开放时段。默认每天北京时间 **08:00 起开放，次日 00:00 停止**。非开放时段的新面板隐藏按钮，点击旧按钮或发送指令会提示开放时间。可在插件配置调整起止整点，支持跨午夜。
 
 详见 [友谊等车使用说明](OFFICIAL_QUEUE_GUIDE.md)。
 
@@ -496,7 +498,7 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[下载 v1.37.1 安装包](https://github.com/1443290403/astrbot_plugin_battle_report/raw/refs/heads/install-packages/astrbot_plugin_battle_report-1.37.1.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[下载 v1.37.2 安装包](https://github.com/1443290403/astrbot_plugin_battle_report/raw/refs/heads/install-packages/astrbot_plugin_battle_report-1.37.2.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
@@ -528,6 +530,7 @@ a队踢馆b队
 | `ranking_ai_comment` | `true` | 排行后追加自由点评，使用插件统一人格；空榜不调用模型 |
 | `ai_persona_id` | 空 | 插件内 AI 功能全局共用的人格；留空不生成点评，也不提示 |
 | `official_queue_enabled` | `true` | 启用 QQ 官方群友谊等车功能 |
+| `call_all_start_hour` / `call_all_end_hour` | `8` / `24` | 呼叫全体开放、结束整点。北京时间，`24` 表示次日 00:00。结束早于开始时跨午夜 |
 | `official_queue_proactive` | `true` | 允许等车群主动推送；需已开通权限 |
 | `official_queue_markdown_template_id` | 空 | 原生 Markdown 留空；审核模板填写模板 ID |
 | `official_queue_markdown_param` | `content` | 审核模板正文变量名 |
@@ -541,6 +544,10 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.37.2
+
+- 呼叫全体默认每天北京时间 08:00–24:00 开放，支持在插件配置调整。官方面板按钮和两端手动指令共用开放时段，非开放时段提示开放时间。
 
 ### v1.37.1
 

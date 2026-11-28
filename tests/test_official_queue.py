@@ -532,6 +532,7 @@ def test_call_all_panel_excludes_expired_cars_and_does_not_repeat_on_broadcast(s
 
 def test_call_all_expiry_boundary_survives_restart_empty_room_and_midnight(setup_queue):
     service, clock, send, act = setup_queue
+    service.call_all_closed = lambda now: queue.call_all_closed_message(now, {'call_all_start_hour': 0})
     async def scenario():
         clock[0] = datetime(2026, 11, 7, 15, 59, tzinfo=timezone.utc).timestamp()
         await act()
@@ -539,7 +540,8 @@ def test_call_all_expiry_boundary_survives_restart_empty_room_and_midnight(setup
         until = clock[0] + 1800
         clock[0] += 600
         await service.tick()
-        restored = queue.WaitingQueues(service.path, send, service.profile, service.bind, clock=lambda: clock[0])
+        restored = queue.WaitingQueues(service.path, send, service.profile, service.bind, clock=lambda: clock[0],
+                                       call_all_closed=service.call_all_closed)
         assert not restored.room(SCOPE)['cars']
         clock[0] = until - 0.01
         await restored.execute(SCOPE, '呼叫全体', '', 'u2', '萌新', 'restored-1')
@@ -549,6 +551,54 @@ def test_call_all_expiry_boundary_survives_restart_empty_room_and_midnight(setup
         await restored.execute(SCOPE, '呼叫全体', '', 'u2', '萌新', 'restored-2')
         assert len(texts(send, '<qqbot-at-everyone />')) == 2
         assert restored.room(SCOPE)['call_all_until'] == until + 1800
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(('offset', 'is_open'), [(-1, False), (0, True), (16 * 3600 - 1, True), (16 * 3600, False)])
+def test_default_call_all_hours_use_beijing_time(offset, is_open):
+    eight_am = datetime(2026, 11, 28, tzinfo=timezone.utc).timestamp()
+    assert (queue.call_all_closed_message(eight_am + offset) is None) is is_open
+
+
+@pytest.mark.parametrize(('hour', 'is_open'), [(19, False), (20, True), (23, True), (0, True), (1, True), (2, False)])
+def test_call_all_hours_can_cross_midnight(hour, is_open):
+    config = {'call_all_start_hour': 20, 'call_all_end_hour': 2}
+    now = datetime(2026, 11, 29, hour, tzinfo=queue.BEIJING_TZ).timestamp()
+    assert (queue.call_all_closed_message(now, config) is None) is is_open
+
+
+@pytest.mark.parametrize('config', [
+    {'call_all_start_hour': True}, {'call_all_start_hour': 24}, {'call_all_end_hour': 0},
+    {'call_all_end_hour': 25}, {'call_all_start_hour': 8, 'call_all_end_hour': 8},
+])
+def test_invalid_call_all_hours_use_safe_default(config):
+    assert '08:00–24:00' in queue.call_all_closed_message(16 * 3600, config)
+    assert queue.call_all_closed_message(0, config) is None
+
+
+def test_official_calls_and_buttons_follow_open_hours(setup_queue):
+    service, clock, send, act = setup_queue
+    eight_am = datetime(2026, 11, 28, tzinfo=timezone.utc).timestamp()
+
+    def buttons():
+        return [button['id'] for row in send.await_args.args[2]['content']['rows'] for button in row['buttons']]
+
+    async def scenario():
+        clock[0] = eight_am - 1
+        await act('呼叫全体', msg='before-open')
+        assert '08:00–24:00' in texts(send)[-1]
+        assert not service.room(SCOPE).get('call_all_until')
+        await act()
+        assert len(buttons()) == 6 and 'call_all' not in buttons()
+
+        clock[0] = eight_am
+        await act('呼叫全体', msg='before-open')
+        assert not texts(send, '<qqbot-at-everyone />')
+        await act()
+        assert 'call_all' in buttons()
+        await act('呼叫全体')
+        assert len(texts(send, '<qqbot-at-everyone />')) == 1
+
     asyncio.run(scenario())
 
 
@@ -638,7 +688,8 @@ def test_call_all_event_persistence_failure_never_sends_mass_mention(setup_queue
 
 def test_confirmed_call_all_starts_cooldown_at_receipt_time(setup_queue):
     service,clock,send,act=setup_queue
-    async def delivered(*args):
+    async def delivered(*args, call_all=False):
+        assert call_all
         assert not service.room(SCOPE).get('call_all_until')
         clock[0]=17
         return {'id':'confirmed'}

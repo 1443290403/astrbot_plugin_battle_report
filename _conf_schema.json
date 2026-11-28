@@ -734,6 +734,18 @@
     "default": true,
     "hint": "控制官方友谊等车及SnowLuma呼叫全体；其他等车操作仍仅官方端可用。"
   },
+  "call_all_start_hour": {
+    "description": "呼叫全体开放整点（北京时间）",
+    "type": "int",
+    "default": 8,
+    "hint": "填写 0 到 23。默认从每天 08:00 开始，按钮与手动指令共用。"
+  },
+  "call_all_end_hour": {
+    "description": "呼叫全体结束整点（北京时间）",
+    "type": "int",
+    "default": 24,
+    "hint": "填写 1 到 24，24 代表次日 00:00。结束早于开始时跨午夜，起止不能相同。配置无效时沿用 08:00–24:00。"
+  },
   "official_queue_proactive": {
     "description": "友谊等车使用群主动消息",
     "type": "bool",

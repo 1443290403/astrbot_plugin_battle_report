@@ -9,9 +9,9 @@ import time
 from pathlib import Path
 
 try:
-    from .official_queue import CALL_ALL_COOLDOWN, QueueSendError, call_all_failure
+    from .official_queue import CALL_ALL_COOLDOWN, QueueSendError, call_all_closed_message, call_all_failure
 except ImportError:
-    from official_queue import CALL_ALL_COOLDOWN, QueueSendError, call_all_failure
+    from official_queue import CALL_ALL_COOLDOWN, QueueSendError, call_all_closed_message, call_all_failure
 
 
 def cooldown_message(remaining):
@@ -21,9 +21,10 @@ def cooldown_message(remaining):
 
 
 class OneBotCallAll:
-    def __init__(self, path, *, clock=time.time, log=None):
+    def __init__(self, path, *, clock=time.time, log=None, call_all_closed=call_all_closed_message):
         self.path = Path(path)
         self.clock, self.log = clock, log
+        self.call_all_closed = call_all_closed
         self.locks = {}
         self.state = {'version': 1, 'rooms': {}}
         if self.path.exists():
@@ -62,8 +63,9 @@ class OneBotCallAll:
         room = self.state['rooms'].get(self.key(scope), {})
         return max(0, math.ceil(room.get('until', 0) - self.clock()))
 
-    async def execute(self, scope, message_id, send, *, status_only=False):
+    async def execute(self, scope, message_id, send, *, status_only=False, requested_at=None, verify_target=None):
         """返回提示或None；status_only只查询状态，send必须返回OneBot消息回执。"""
+        requested_at = self.clock() if requested_at is None else requested_at
         key = self.key(scope)
         async with self.locks.setdefault(key, asyncio.Lock()):
             room = self.state['rooms'].setdefault(key, {'scope': list(scope), 'until': 0, 'seen': []})
@@ -78,7 +80,16 @@ class OneBotCallAll:
             except BaseException:
                 self.state['rooms'][key] = previous
                 raise
-            remaining = math.ceil(room['until'] - self.clock())
+            now = self.clock()
+            closed = self.call_all_closed(now) or self.call_all_closed(requested_at)
+            status_only = status_only or room['until'] > now
+            if verify_target is not None:
+                await verify_target()
+                now = self.clock()
+                closed = self.call_all_closed(now) or closed
+            if closed:
+                return closed
+            remaining = math.ceil(room['until'] - now)
             if remaining > 0 or status_only:
                 return cooldown_message(max(0, remaining))
             try:

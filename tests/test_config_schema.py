@@ -102,6 +102,8 @@ def test_plugin_persona_selector_defaults_to_no_commentary():
 def test_official_waiting_defaults_and_markdown_settings():
     schema = _schema()
     assert schema['official_queue_enabled']['default'] is True
+    assert schema['call_all_start_hour']['default'] == 8
+    assert schema['call_all_end_hour']['default'] == 24
     assert schema['official_queue_proactive']['default'] is True
     assert schema['official_queue_markdown_template_id']['default'] == ''
     assert schema['official_queue_markdown_param']['default'] == 'content'
