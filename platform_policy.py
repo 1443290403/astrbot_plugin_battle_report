@@ -235,4 +235,5 @@ def command_allowed(config, platform, platform_id, command):
     if mode != '仅开放勾选指令':
         return False
     allowed = profile.get('allowed_commands', [])
-    return isinstance(allowed, list) and command in allowed
+    # 兼容已有的 OneBot 记分白名单，群内开关仍由本队管理员或超管控制。
+    return isinstance(allowed, list) and (command in allowed or command == '自动记录' and '记录' in allowed)

@@ -97,6 +97,23 @@ def test_invalid_explicit_default_cannot_grant_commands(invalid):
     assert not policy.command_allowed(config, 'aiocqhttp', 'bot-A', '排行')
 
 
+def test_onebot_automatic_record_inherits_existing_record_permission():
+    config = {
+        'platform_command_defaults': {'aiocqhttp': profile([], ['记录'])},
+        'platform_command_profiles': [
+            profile(['other-commands'], ['排行']),
+            profile(['blocked'], ['记录'], mode='全部屏蔽'),
+            profile(['auto-only'], ['自动记录']),
+        ],
+    }
+    assert policy.command_allowed(config, 'aiocqhttp', 'existing', '自动记录')
+    assert policy.command_allowed(config, 'aiocqhttp', 'auto-only', '自动记录')
+    assert not policy.command_allowed(config, 'aiocqhttp', 'auto-only', '记录')
+    assert not policy.command_allowed(config, 'aiocqhttp', 'other-commands', '自动记录')
+    assert not policy.command_allowed(config, 'aiocqhttp', 'blocked', '自动记录')
+    assert not policy.command_allowed(config, 'qq_official', 'auto-only', '自动记录')
+
+
 def test_visible_defaults_match_policy_and_can_be_edited_without_connection_ids():
     schema = json.loads((Path(__file__).resolve().parents[1] / '_conf_schema.json').read_text())
     items = schema['platform_command_defaults']['items']
@@ -180,7 +197,9 @@ def test_catalogue_and_configuration_cover_every_registered_command():
                 for kw in dec.keywords:
                     if kw.arg == 'alias':
                         aliases.update({a: key for a in ast.literal_eval(kw.value)})
-    expected.update(round_cmd='第N轮', review_request='申请审批', auto_record_score='自动记录')
+    expected.update(round_cmd='第N轮', review_request='申请审批',
+                    set_auto_record='自动记录', auto_record_score='自动记录')
+    aliases.update({name: '自动记录' for name in ('自动记录', '/自动记录', 'auto', '/auto')})
     assert policy.HANDLER_COMMANDS == expected
     assert policy.COMMAND_ALIASES == aliases
     schema = json.loads((root / '_conf_schema.json').read_text())['platform_command_profiles']

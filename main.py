@@ -62,7 +62,7 @@ from .database import Database, DuplicateReportError
 
 _SUBMIT_CMDS = ("发送", "/发送", "战报", "/战报")
 _LINEUP_CMDS = ("排表", "/排表")
-_AUTO_RECORD_CMDS = ("自动记录", "/自动记录", "auto", "/auto")
+_AUTO_RECORD_CMD_RE = re.compile(r"/?(?:自动记录|auto)(?:\s+(.*))?", re.DOTALL)
 _AUTO_SCORE_RE = re.compile(r"[0-9](?:[^\S\r\n]*[:：][^\S\r\n]*)?[0-9]")
 
 # 查询类命令：新名称为主（去掉 战报 前缀），旧名称 战报Xxx 仍兼容
@@ -83,6 +83,19 @@ class RoundCommandFilter(CustomFilter):
 
     def filter(self, event: AstrMessageEvent, cfg) -> bool:
         return bool(_ROUND_CMD_RE.match(event.get_message_str().strip()))
+
+
+def _auto_record_action(event: AstrMessageEvent) -> str | None:
+    raw = command_message_text(event, Plain).strip()
+    match = _AUTO_RECORD_CMD_RE.fullmatch(raw) if raw.startswith("/") else None
+    if match is None and getattr(event, "is_at_or_wake_command", False):
+        match = _AUTO_RECORD_CMD_RE.fullmatch(event.get_message_str().strip())
+    return (match[1] or "").strip().lower() if match else None
+
+
+class AutoRecordCommandFilter(CustomFilter):
+    def filter(self, event: AstrMessageEvent, cfg) -> bool:
+        return event.get_platform_name() == "aiocqhttp" and _auto_record_action(event) is not None
 
 
 def _automatic_score(event: AstrMessageEvent) -> tuple[int, int] | None:
@@ -292,7 +305,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.37.0")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.37.1")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -1987,7 +2000,7 @@ class BattleReportPlugin(Star):
 
     # ---------- 记录比分（/记录） ----------
 
-    @filter.command("自动记录", alias={"/自动记录", "auto", "/auto"})
+    @filter.custom_filter(AutoRecordCommandFilter, False)
     async def set_auto_record(self, event: AstrMessageEvent):
         """在当前 QQ 群开启或关闭自动记分。"""
         if not self._command_allowed(event, "自动记录"):
@@ -1996,7 +2009,9 @@ class BattleReportPlugin(Star):
         if not group_id:
             yield event.plain_result(_NEED_GROUP)
             return
-        action = _strip_command(event.get_message_str(), _AUTO_RECORD_CMDS).lower()
+        action = _auto_record_action(event)
+        if action is None:
+            return
         if action not in {"on", "off"}:
             yield event.plain_result("用法喵：/自动记录 on 或 /自动记录 off，也可以用 /auto。")
             return
@@ -2007,9 +2022,11 @@ class BattleReportPlugin(Star):
                 if error:
                     yield event.plain_result(error)
                     return
-                if not await self._is_manager(event):
-                    yield event.plain_result("❌ 只有本群的管理人员可以设置自动记分喵。")
-                    return
+                if not await self._is_super_admin(event):
+                    home = await self.db.get_group_home(group_id)
+                    if not home or not await self._has_team_permission(event, home):
+                        yield event.plain_result("❌ 只有本群绑定战队的管理员或超级管理员才能设置自动记分喵。")
+                        return
                 await self.db.set_group_auto_record(group_id, enabled)
                 if enabled:
                     self._auto_record_groups.add(group_id)
