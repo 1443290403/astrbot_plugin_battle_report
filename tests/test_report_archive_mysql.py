@@ -41,7 +41,7 @@ def test_archive_upsert_and_migration_replay_leave_local_tables_untouched():
         assert (await db._query('SELECT COUNT(*) AS n FROM duels'))[0]['n']==0
         await db._execute('UPDATE schema_version SET version=20')
         await db._init_schema();await db._init_schema()
-        assert (await db._query('SELECT MAX(version) AS v FROM schema_version'))[0]['v']==SCHEMA_VERSION==21
+        assert (await db._query('SELECT MAX(version) AS v FROM schema_version'))[0]['v']==SCHEMA_VERSION
         assert len(await db.get_cloud_reports_by_ids([1]))==1
     run_db(check)
 
@@ -89,7 +89,7 @@ def test_daily_friendly_limits_count_whole_matches_across_groups_and_scope_month
         assert (await db.get_daily_friendly_reports('a队','2026-11-01','c队',0,30))['total']==0
         assert not await db.get_daily_friendly_counts('c队','2026-11-01','2026-11-30')
         assert await db._query('SELECT * FROM matches ORDER BY id')==before
-        assert (await db._query('SELECT MAX(version) AS v FROM schema_version'))[0]['v']==21
+        assert (await db._query('SELECT MAX(version) AS v FROM schema_version'))[0]['v']==SCHEMA_VERSION
     run_db(check)
 
 

@@ -33,12 +33,12 @@ except ImportError:
 try:
     # AstrBot 以包方式导入插件（data.plugins.<插件名>.main）
     from .battle_report_parser import (
-        RAID_RE, ROUND_RE, RULE_RE, SCORE_RE, _BARE_DATE_RE, _cn_to_int,
+        BattleReport, RAID_RE, ROUND_RE, RULE_RE, SCORE_RE, _BARE_DATE_RE, _clean_player_name, _cn_to_int,
         determine_match_winner, parse_battle_report,
     )
 except ImportError:  # 单测以顶层模块导入
     from battle_report_parser import (
-        RAID_RE, ROUND_RE, RULE_RE, SCORE_RE, _BARE_DATE_RE, _cn_to_int,
+        BattleReport, RAID_RE, ROUND_RE, RULE_RE, SCORE_RE, _BARE_DATE_RE, _clean_player_name, _cn_to_int,
         determine_match_winner, parse_battle_report,
     )
 
@@ -452,6 +452,48 @@ def _align_team_order(
     return p1, s1, p2, s2
 
 
+def _fill_duel_score(lines: list[str], index: int, player_a: str, player_b: str,
+                     score_a: int, score_b: int) -> RecordResult:
+    new_line = f"{player_a}  {score_a}:{score_b}  {player_b}"
+    lines[index] = new_line
+    return RecordResult(True, "\n".join(lines).rstrip() + "\n", [new_line], [])
+
+
+def card_player_matches(card: str, report: BattleReport) -> set[tuple[str, str]]:
+    """匹配草稿中完整的战队和参赛 ID，大小写宽容只用于队标。"""
+    matches = set()
+    card = card.strip().replace("　", " ")
+    for team, names in ((report.team_a, {d.player_a for d in report.duels}),
+                        (report.team_b, {d.player_b for d in report.duels})):
+        tag = f"(?i:{re.escape(team)})"
+        for name in names - {"TK"}:
+            player = re.escape(name)
+            if re.fullmatch(rf"(?:{tag}\s*[-－]?\s*{player}|{player}\s*[@＠]\s*{tag})", card):
+                matches.add((team, name))
+    return matches
+
+
+def record_automatic_score(draft: str, teams: tuple[str, str], players: set[tuple[str, str]],
+                           score: tuple[int, int]) -> RecordResult | None:
+    """在发送者能唯一定位到一场待记对阵的一侧时填分，保留原始选手标记。"""
+    lines = draft.splitlines()
+    targets = []
+    for index, round_no, left, score_a, score_b, right in _scan_duel_lines(lines):
+        if not round_no or score_a or score_b:
+            continue
+        player_a, _, ruled_a, _ = _clean_player_name(left.replace("　", " "))
+        player_b, _, ruled_b, _ = _clean_player_name(right.replace("　", " "))
+        if ruled_a or ruled_b or "TK" in (player_a, player_b):
+            continue
+        if (teams[0], player_a) in players:
+            targets.append((index, left, right, *score))
+        if (teams[1], player_b) in players:
+            targets.append((index, left, right, score[1], score[0]))
+    if len(targets) == 1:
+        return _fill_duel_score(lines, *targets[0])
+    return None
+
+
 def record_result(
     draft_text: str,
     player: str,
@@ -478,14 +520,8 @@ def record_result(
 
     if target:
         line_idx, pa, pb, player_is_a = target
-        if player_is_a:
-            new_line = f"{pa}  {my_score}:{opp_score}  {pb}"
-        else:
-            # 选手在右侧：保持左侧玩家不变，右侧填选手比分
-            new_line = f"{pa}  {opp_score}:{my_score}  {pb}"
-        lines[line_idx] = new_line
-        new_text = "\n".join(lines).rstrip() + "\n"
-        return RecordResult(True, new_text, [new_line], [])
+        score_a, score_b = (my_score, opp_score) if player_is_a else (opp_score, my_score)
+        return _fill_duel_score(lines, line_idx, pa, pb, score_a, score_b)
 
     if opponent is None:
         return RecordResult(

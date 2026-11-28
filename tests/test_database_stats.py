@@ -57,6 +57,28 @@ def _make_report():
 TEAM = "KC"
 
 
+def test_automatic_record_groups_and_qq_team_bindings():
+    async def run(db):
+        assert await db.get_auto_record_groups() == set()
+        await db.set_group_auto_record('100', True)
+        await db.set_group_auto_record('200', True)
+        await db.set_group_auto_record('100', True)
+        await db.set_group_auto_record('200', False)
+        await db._init_schema()
+        assert await db.get_auto_record_groups() == {'100'}
+
+        for team, qq, player in [('KC', '12345', '红莲'), ('DYG', '12345', '凯撒亮'),
+                                 ('OTHER', '12345', '路人'), ('DYG', '54321', '红莲')]:
+            user_id = await db.find_or_create_user(team, player, qq)
+            await db.bind_player_to_user(team, player, user_id)
+        assert await db.get_qq_players_for_teams('12345', ('KC', 'DYG')) == {
+            ('KC', '红莲'), ('DYG', '凯撒亮'),
+        }
+        assert await db.get_qq_players_for_teams('00000', ('KC', 'DYG')) == set()
+
+    _with_db(run)
+
+
 async def _ins(db, rep=None, winner="", **kw):
     """插入一份默认归属 TEAM 的战报。"""
     rep = rep or _make_report()

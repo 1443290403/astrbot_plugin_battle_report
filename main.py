@@ -18,6 +18,8 @@ import io
 import json
 import re
 import time
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -60,6 +62,8 @@ from .database import Database, DuplicateReportError
 
 _SUBMIT_CMDS = ("发送", "/发送", "战报", "/战报")
 _LINEUP_CMDS = ("排表", "/排表")
+_AUTO_RECORD_CMDS = ("自动记录", "/自动记录", "auto", "/auto")
+_AUTO_SCORE_RE = re.compile(r"[0-9](?:[^\S\r\n]*[:：][^\S\r\n]*)?[0-9]")
 
 # 查询类命令：新名称为主（去掉 战报 前缀），旧名称 战报Xxx 仍兼容
 _RANK_CMDS = ("排行", "/排行", "战报排行", "/战报排行")
@@ -79,6 +83,46 @@ class RoundCommandFilter(CustomFilter):
 
     def filter(self, event: AstrMessageEvent, cfg) -> bool:
         return bool(_ROUND_CMD_RE.match(event.get_message_str().strip()))
+
+
+def _automatic_score(event: AstrMessageEvent) -> tuple[int, int] | None:
+    if getattr(event, "get_platform_name", lambda: "")() != "aiocqhttp" or not event.get_group_id():
+        return None
+    raw = getattr(event.message_obj, "raw_message", None)
+    if (callback_field(raw, "post_type") != "message" or callback_field(raw, "message_type") != "group"
+            or event.get_sender_id() == event.get_self_id()):
+        return None
+    segments = callback_field(raw, "message")
+    if not isinstance(segments, list) or not segments:
+        return None
+    parts = []
+    for segment in segments:
+        if callback_field(segment, "type") != "text":
+            return None
+        part = callback_field(callback_field(segment, "data"), "text")
+        if not isinstance(part, str):
+            return None
+        parts.append(part)
+    text = "".join(parts).strip()
+    score = lineup.parse_score_token(text) if _AUTO_SCORE_RE.fullmatch(text) else None
+    return score if score != (0, 0) else None
+
+
+class AutoScoreFilter(CustomFilter):
+    def __init__(self, raise_error=False):
+        super().__init__(raise_error)
+        self.enabled_groups: set[str] = set()
+
+    def filter(self, event, cfg):
+        return str(event.get_group_id()) in self.enabled_groups and _automatic_score(event) is not None
+
+
+@dataclass
+class _RecentDrafts:
+    history_key: tuple[str, str] | None = None
+    sent: deque[str] = field(default_factory=lambda: deque(maxlen=50))
+    recorded_messages: deque[str] = field(default_factory=lambda: deque(maxlen=50))
+    sent_at: float = 0
 
 
 def _review_scope(event) -> tuple[str, str] | None:
@@ -248,13 +292,16 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.36.4")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.37.0")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
         self.config = config or {}
         self.db: Database | None = None
         self.db_ready = False
+        self._auto_record_groups: set[str] = set()
+        self._draft_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._recent_drafts: dict[str, _RecentDrafts] = defaultdict(_RecentDrafts)
         self._review_inbox: ReviewInbox | None = None
         self._waiting_queues: WaitingQueues | None = None
         self._onebot_call_all: OneBotCallAll | None = None
@@ -362,6 +409,9 @@ class BattleReportPlugin(Star):
                 continue
             filters = handler.event_filters
             filters[:] = [f for f in filters if not getattr(f, '_battle_platform_policy', False)]
+            for handler_filter in filters:
+                if isinstance(handler_filter, AutoScoreFilter):
+                    handler_filter.enabled_groups = self._auto_record_groups
             filters.insert(0, PlatformCommandPermissionFilter(command, self._command_allowed))
 
     def _filter_platform_handlers(self, event):
@@ -385,6 +435,7 @@ class BattleReportPlugin(Star):
         """初始化：覆写 /第N轮 处理器显示名 + 连接 MySQL。"""
         self._friendly_round_display()
         self._sync_queue_callbacks()
+        self._auto_record_groups.clear()
         try:
             self.db = Database(
                 host=str(self.config.get("mysql_host", "127.0.0.1")),
@@ -399,6 +450,11 @@ class BattleReportPlugin(Star):
         except Exception as e:
             logger.error(f"战报插件数据库连接失败: {e}")
             self.db_ready = False
+        if self.db_ready:
+            try:
+                self._auto_record_groups.update(await self.db.get_auto_record_groups())
+            except Exception:
+                logger.exception("读取自动记分群设置失败，可用 /自动记录 on 重新开启")
         if self.db_ready and getattr(self,'_comparison_webui',None):
             try:
                 await self._comparison_webui.sync_accounts()
@@ -990,14 +1046,34 @@ class BattleReportPlugin(Star):
             logger.warning(f"读取群消息历史失败: {e}")
             return None
         messages = (ret or {}).get("messages", []) if isinstance(ret, dict) else []
-        best = None  # (time, text)
+        best = None  # (time, text, message)
         for msg in messages:
             text = self._extract_msg_text(msg)
             if text.strip() and TEAM_RE.match(text.lstrip().splitlines()[0]):
                 t = msg.get("time") or 0
                 if best is None or t >= best[0]:
-                    best = (t, text)
-        return best[1] if best else None
+                    best = (t, text, msg)
+        group_id = str(group_id)
+        if group_id not in self._auto_record_groups and group_id not in self._recent_drafts:
+            return best[1] if best else None
+
+        recent = self._recent_drafts[group_id]
+        if best is None:
+            if recent.sent and time.monotonic() - recent.sent_at < 30:
+                return recent.sent[-1]
+            return None
+        _, text, message = best
+        key = (str(message.get("message_id") or ""), text)
+        if key != recent.history_key:
+            recent.history_key = key
+            sender = message.get("user_id") or (message.get("sender") or {}).get("user_id")
+            # 平台可能先列出较早的回执。群里新发的草稿优先，已发送但未被历史列出的更新继续保留。
+            if str(sender) == str(event.get_self_id()) and text.strip() in recent.sent:
+                while recent.sent.popleft() != text.strip():
+                    pass
+            else:
+                recent.sent.clear()
+        return recent.sent[-1] if recent.sent else text
 
     @staticmethod
     def _find_forward_id(msg: dict) -> str | None:
@@ -1133,6 +1209,11 @@ class BattleReportPlugin(Star):
         text = lineup.normalize_duel_spacing(text)
         event.stop_event()
         await event.send(event.plain_result(text))
+        group_id = str(event.get_group_id())
+        if group_id in self._auto_record_groups or group_id in self._recent_drafts:
+            recent = self._recent_drafts[group_id]
+            recent.sent.append(text.strip())
+            recent.sent_at = time.monotonic()
         logger.info("战报原文已按纯文本直接发送")
 
     async def _prepare_lineup(self, event: AstrMessageEvent, payload: str):
@@ -1177,18 +1258,26 @@ class BattleReportPlugin(Star):
 
         return [], gen
 
+    async def _publish_lineup(self, event: AstrMessageEvent, payload: str) -> list[str]:
+        group_id = str(event.get_group_id())
+        async with self._draft_locks[group_id]:
+            messages, gen = await self._prepare_lineup(event, payload)
+            if gen is None:
+                return messages
+            if group_id in self._auto_record_groups or group_id in self._recent_drafts:
+                await self._read_latest_report(event)
+            await self._send_report_text(event, gen.template)
+            for warning in gen.warnings:
+                await event.send(event.plain_result(warning))
+            return []
+
     @filter.command("排表", alias={"/排表"})
     async def lineup_cmd(self, event: AstrMessageEvent):
         """排表：解析名单 → 存库 → 生成随机配对模板。"""
-        messages, gen = await self._prepare_lineup(
+        messages = await self._publish_lineup(
             event, _strip_command(event.get_message_str(), _LINEUP_CMDS))
-        if gen is None:
-            for message in messages:
-                yield event.plain_result(message)
-            return
-        await self._send_report_text(event, gen.template)
-        for warning in gen.warnings:
-            await event.send(event.plain_result(warning))
+        for message in messages:
+            yield event.plain_result(message)
 
     @filter.llm_tool(name="battle_report_lineup")
     async def lineup_tool(self, event: AstrMessageEvent, lineup_text: str):
@@ -1213,12 +1302,9 @@ class BattleReportPlugin(Star):
         # 工具参数通常没有命令词；别把“排表队:选手”中的队名前缀删掉。
         if re.match(r"^/?排表(?:\s|$)", payload):
             payload = _strip_command(payload, _LINEUP_CMDS)
-        messages, gen = await self._prepare_lineup(event, payload)
-        if gen is None:
+        messages = await self._publish_lineup(event, payload)
+        if messages:
             return "\n\n".join(messages)
-        await self._send_report_text(event, gen.template)
-        for warning in gen.warnings:
-            await event.send(event.plain_result(warning))
         # 工具已直发；清除待处理结果，防止 AstrBot 工具执行器再次发送遗留消息。
         # stop_event 的强制停止标志仍保留，返回 None 使工具循环结束。
         event.clear_result()
@@ -1882,23 +1968,97 @@ class BattleReportPlugin(Star):
 
         info_lines = [ln.strip() for ln in text[m.end():].splitlines() if ln.strip()]
 
-        draft = await self._read_latest_report(event)
-        if not draft:
-            yield event.plain_result(_NO_REPORT)
-            return
+        async with self._draft_locks[str(group_id)]:
+            draft = await self._read_latest_report(event)
+            if not draft:
+                yield event.plain_result(_NO_REPORT)
+                return
 
-        result = lineup.build_next_round(
-            draft, round_no, info_lines,
-            seed=(self.config.get("pairing_seed") or None),
-        )
-        if not result.ok:
-            yield event.plain_result("❌ " + "\n".join(result.errors))
-            return
-        await self._send_report_text(event, result.new_text)
+            result = lineup.build_next_round(
+                draft, round_no, info_lines,
+                seed=(self.config.get("pairing_seed") or None),
+            )
+            if not result.ok:
+                yield event.plain_result("❌ " + "\n".join(result.errors))
+                return
+            await self._send_report_text(event, result.new_text)
         if result.errors:
             await event.send(event.plain_result("⚠️ 有几行对局没看懂喵：\n" + "\n".join(result.errors)))
 
     # ---------- 记录比分（/记录） ----------
+
+    @filter.command("自动记录", alias={"/自动记录", "auto", "/auto"})
+    async def set_auto_record(self, event: AstrMessageEvent):
+        """在当前 QQ 群开启或关闭自动记分。"""
+        if not self._command_allowed(event, "自动记录"):
+            return
+        group_id = str(event.get_group_id() or "")
+        if not group_id:
+            yield event.plain_result(_NEED_GROUP)
+            return
+        action = _strip_command(event.get_message_str(), _AUTO_RECORD_CMDS).lower()
+        if action not in {"on", "off"}:
+            yield event.plain_result("用法喵：/自动记录 on 或 /自动记录 off，也可以用 /auto。")
+            return
+        enabled = action == "on"
+        try:
+            async with self._draft_locks[group_id]:
+                error = await self._group_check(event)
+                if error:
+                    yield event.plain_result(error)
+                    return
+                if not await self._is_manager(event):
+                    yield event.plain_result("❌ 只有本群的管理人员可以设置自动记分喵。")
+                    return
+                await self.db.set_group_auto_record(group_id, enabled)
+                if enabled:
+                    self._auto_record_groups.add(group_id)
+                else:
+                    self._auto_record_groups.discard(group_id)
+        except Exception:
+            logger.exception("保存自动记分群设置失败")
+            yield event.plain_result("❌ 保存自动记分设置失败，请稍后再试喵。")
+            return
+        yield event.plain_result("✅ 本群自动记分已开启喵。" if enabled else "✅ 本群自动记分已关闭喵。")
+
+    @filter.custom_filter(AutoScoreFilter, False, priority=50)
+    async def auto_record_score(self, event: AstrMessageEvent):
+        group_id = str(event.get_group_id() or "")
+        if group_id not in self._auto_record_groups or not self._command_allowed(event, "自动记录"):
+            return
+        score = _automatic_score(event)
+        if score is None:
+            return
+
+        try:
+            async with self._draft_locks[group_id]:
+                if group_id not in self._auto_record_groups or await self._group_check(event):
+                    return
+                recent = self._recent_drafts[group_id]
+                message_id = str(event.message_obj.message_id or "")
+                if message_id and message_id in recent.recorded_messages:
+                    return
+                draft = await self._read_latest_report(event)
+                if not draft or sum(bool(TEAM_RE.match(line)) for line in draft.splitlines()) != 1:
+                    return
+                report = parse_battle_report(draft).report
+                if report is None:
+                    return
+                teams = (report.team_a, report.team_b)
+                sender = callback_field(event.message_obj.raw_message, "sender")
+                card = callback_field(sender, "card")
+                players = lineup.card_player_matches(card, report) if isinstance(card, str) and card.strip() else set()
+                if len(players) > 1:
+                    return
+                if not players:
+                    players = await self.db.get_qq_players_for_teams(str(event.get_sender_id()), teams)
+                result = lineup.record_automatic_score(draft, teams, players, score) if players else None
+                if result is not None:
+                    await self._send_report_text(event, result.new_text)
+                    if message_id:
+                        recent.recorded_messages.append(message_id)
+        except Exception:
+            logger.exception("自动记分失败")
 
     @filter.command("记录", alias={"/记录"})
     async def record_cmd(self, event: AstrMessageEvent):
@@ -1924,27 +2084,28 @@ class BattleReportPlugin(Star):
             return
 
         info_lines = [ln.strip() for ln in payload.splitlines() if ln.strip()]
-        draft = await self._read_latest_report(event)
-        if not draft:
-            yield event.plain_result(_NO_REPORT)
-            return
+        async with self._draft_locks[str(group_id)]:
+            draft = await self._read_latest_report(event)
+            if not draft:
+                yield event.plain_result(_NO_REPORT)
+                return
 
-        # 逐行处理记录信息（一行失败不影响其余行）
-        all_added: list[str] = []
-        errors: list[str] = []
-        current = draft
-        for info in info_lines:
-            result = lineup.record_from_info(current, info)
-            if result.ok:
-                all_added.extend(result.added_lines)
-                current = result.new_text
-            else:
-                errors.extend(result.errors)
+            # 逐行处理记录信息（一行失败不影响其余行）
+            all_added: list[str] = []
+            errors: list[str] = []
+            current = draft
+            for info in info_lines:
+                result = lineup.record_from_info(current, info)
+                if result.ok:
+                    all_added.extend(result.added_lines)
+                    current = result.new_text
+                else:
+                    errors.extend(result.errors)
 
-        if not all_added:
-            yield event.plain_result("❌ 一局都没记上喵… (；・∀・)\n" + "\n".join(errors))
-            return
-        await self._send_report_text(event, current)
+            if not all_added:
+                yield event.plain_result("❌ 一局都没记上喵… (；・∀・)\n" + "\n".join(errors))
+                return
+            await self._send_report_text(event, current)
         if errors:
             await event.send(event.plain_result("⚠️ 有几条没记上喵：\n" + "\n".join(errors)))
 

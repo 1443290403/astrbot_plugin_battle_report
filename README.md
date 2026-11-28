@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.36.4-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.37.0-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -92,6 +92,14 @@
 - 按玩家名填入比分，不用重发整段战报
 - `记录 云玩家 20`（填入云玩家最后一场未记录的对阵，`20` 即 `2:0`）
 - `记录 云玩家 20 鸽子`（无未记录对阵时插入最新轮次）
+
+### 自动记分
+
+- 自动记分在 SnowLuma／OneBot QQ 群默认关闭。群主、群管理员或插件内有群管理权限的管理员可用 `/auto on` 或 `/自动记录 on` 开启，用 `/auto off` 或 `/自动记录 off` 关闭。设置按群保存，重启后继续生效。
+- 开启后，选手可单独发送 `02`、`12`、`21`、`20` 或 `2:0`。前一位是自己的得分，后一位是对手的得分。右侧选手发 `20` 时，战报按左右顺序写为 `0:2`。
+- 优先匹配群名片里的完整队标和参赛 ID，例如 `KC-红莲`、`KC 红莲`、`KC红莲`、`红莲@KC`。名片匹配不到时，用发送者 QQ 号查对阵双方战队的参赛 ID 绑定。
+- 机器人只填写本群最新友谊战报草稿中唯一匹配的 `0:0` 对阵，并发出更新后的完整战报。比赛结束后，仍通过 `/发送` 提交战报入库。
+- 已自定义平台指令白名单的连接，需要勾选「自动记录」。
 
 ### 📤 提交战报 (/发送)
 - 粘贴填好比分的战报即可入库（`/战报` 仍可用）
@@ -488,11 +496,11 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[下载 v1.36.4 安装包](https://github.com/1443290403/astrbot_plugin_battle_report/raw/refs/heads/install-packages/astrbot_plugin_battle_report-1.36.4.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[下载 v1.37.0 安装包](https://github.com/1443290403/astrbot_plugin_battle_report/raw/refs/heads/install-packages/astrbot_plugin_battle_report-1.37.0.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
-3. 填写 MySQL 配置及自己的 `super_admin` QQ，插件会自动迁移到数据库 v18
+3. 填写 MySQL 配置及自己的 `super_admin` QQ，插件会自动迁移到数据库 v22
 4. 超管用 `/设置战队管理员 a队 123456789` 指定战队管理员（也可私聊发授权命令）
 5. 超管或该战队管理员在目标群用 `/绑定战队 a队` 绑定战队
 6. 超管或该战队管理员按用途执行 `/群聊属性 友谊群`、`/群聊属性 战报群` 或 `/群聊属性 主群`
@@ -533,6 +541,10 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.37.0
+
+- 新增 QQ 群自动记分。管理员开启后，选手可直接发比分，机器人按群名片或 QQ 绑定更新待记对阵。每群设置独立保存，升级后默认关闭。
 
 ### v1.36.4
 

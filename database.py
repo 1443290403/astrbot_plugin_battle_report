@@ -32,7 +32,7 @@ except ImportError:  # 单元测试以顶层模块方式导入 database
         KIND_FRIENDLY, KIND_RAID, RAID_PLACEHOLDER, report_fingerprint,
     )
 
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 
 _DB_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
@@ -507,6 +507,12 @@ class Database:
                         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"""
                 )
+                # v22：只有明确开启自动记分的 QQ 群才有记录。
+                await cur.execute(
+                    """CREATE TABLE IF NOT EXISTS group_auto_record (
+                        group_id VARCHAR(64) PRIMARY KEY
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"""
+                )
                 if current < SCHEMA_VERSION:
                     await cur.execute("INSERT INTO schema_version (version) VALUES (%s)", (SCHEMA_VERSION,))
 
@@ -787,6 +793,20 @@ class Database:
         """获取实际用途；未明确设置时默认友谊群，不自动写入设置。"""
         return await self.get_group_chat_type_setting(group_id) or FRIENDLY_GROUP
 
+    async def get_auto_record_groups(self) -> set[str]:
+        rows = await self._query("SELECT group_id FROM group_auto_record", ())
+        return {str(row["group_id"]) for row in rows}
+
+    async def set_group_auto_record(self, group_id: str, enabled: bool) -> None:
+        if enabled:
+            await self._execute(
+                """INSERT INTO group_auto_record (group_id) VALUES (%s) AS new
+                   ON DUPLICATE KEY UPDATE group_id = new.group_id""",
+                (group_id,),
+            )
+        else:
+            await self._execute("DELETE FROM group_auto_record WHERE group_id = %s", (group_id,))
+
     async def backfill_group_home(self, group_id: str, home_team: str) -> None:
         """把该群已有战报的 home_team 回填为当前主体。"""
         await self._execute(
@@ -1039,6 +1059,16 @@ class Database:
             (home_team, qq_id),
         )
         return rows[0] if rows else None
+
+    async def get_qq_players_for_teams(self, qq_id: str, teams: tuple[str, str]) -> set[tuple[str, str]]:
+        """按对阵双方的战队和 QQ 查询同队角色的绑定 ID。"""
+        rows = await self._query(
+            """SELECT p.home_team, p.player_name
+               FROM users u JOIN player_ids p ON p.home_team = u.home_team AND p.user_id = u.id
+               WHERE u.qq_id = %s AND u.home_team IN (%s, %s)""",
+            (qq_id, *teams),
+        )
+        return {(row["home_team"].upper(), row["player_name"]) for row in rows}
 
     async def get_official_identity(self, appid: str, openid: str) -> dict | None:
         """通过已验证的 OpenID 取得原 QQ 身份；原角色归属变化时立即失效。"""

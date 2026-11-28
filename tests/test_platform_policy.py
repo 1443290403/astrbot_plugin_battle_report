@@ -180,7 +180,7 @@ def test_catalogue_and_configuration_cover_every_registered_command():
                 for kw in dec.keywords:
                     if kw.arg == 'alias':
                         aliases.update({a: key for a in ast.literal_eval(kw.value)})
-    expected.update(round_cmd='第N轮', review_request='申请审批')
+    expected.update(round_cmd='第N轮', review_request='申请审批', auto_record_score='自动记录')
     assert policy.HANDLER_COMMANDS == expected
     assert policy.COMMAND_ALIASES == aliases
     schema = json.loads((root / '_conf_schema.json').read_text())['platform_command_profiles']

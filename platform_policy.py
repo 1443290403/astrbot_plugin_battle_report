@@ -28,6 +28,8 @@ HANDLER_COMMANDS = {
     "admin_id": "管理ID",
     "my_record": "我的战绩",
     "rename_me": "改名",
+    "set_auto_record": "自动记录",
+    "auto_record_score": "自动记录",
     "record_cmd": "记录",
     "submit_report": "发送",
     "ranking": "排行",
@@ -98,6 +100,10 @@ COMMAND_ALIASES = {
     "/我的战绩": "我的战绩",
     "改名": "改名",
     "/改名": "改名",
+    "自动记录": "自动记录",
+    "/自动记录": "自动记录",
+    "auto": "自动记录",
+    "/auto": "自动记录",
     "记录": "记录",
     "/记录": "记录",
     "发送": "发送",
@@ -150,7 +156,7 @@ QUEUE_COMMANDS = {
     '等车ID': '等车ID', '等车帮助': '等车帮助', '呼叫全体': '呼叫全体',
 }
 OFFICIAL_PLATFORMS = {'qq_official', 'qq_official_webhook'}
-ONEBOT_ONLY = {'确认关联', '解除官方关联', '申请审批', '申请列表', '刷新申请', '导出群成员','战报登录'}
+ONEBOT_ONLY = {'确认关联', '解除官方关联', '申请审批', '申请列表', '刷新申请', '导出群成员','战报登录', '自动记录'}
 COMMANDS = tuple(dict.fromkeys([*HANDLER_COMMANDS.values(), *QUEUE_COMMANDS.values()]))
 DEFAULT_COMMANDS = {
     'qq_official': tuple(c for c in dict.fromkeys(QUEUE_COMMANDS.values()) if c != '呼叫全体'),

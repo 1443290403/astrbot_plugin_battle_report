@@ -143,6 +143,9 @@ def plugin(mod, tmp_path):
     obj.config = {'min_duels': 1}
     obj.data_dir = tmp_path
     obj.db_ready = True
+    obj._auto_record_groups = set()
+    obj._draft_locks = mod.defaultdict(asyncio.Lock)
+    obj._recent_drafts = mod.defaultdict(mod._RecentDrafts)
     obj.db = SimpleNamespace(
         get_group_ban=AsyncMock(return_value=False),
         get_group_home=AsyncMock(return_value='KC'),
@@ -156,6 +159,190 @@ def plugin(mod, tmp_path):
 
 async def collect(generator):
     return [value async for value in generator]
+
+
+AUTO_RECORD_DRAFT = (
+    '战队: KC VS DYG\n时间: 2026.11.28\n规则: 2/3【KOF】\n地点: 100\n'
+    '------第一轮------\n红莲(替)  0:0  红莲\n示例 玩家  0:0  鸽子\n'
+    '------第二轮------'
+)
+
+
+def score_event(mod, text='20', card='KC-红莲', message_id='score-1', group='100'):
+    ev = event(text, group=group, messages=[mod.Plain(text=text)])
+    ev.get_platform_name = lambda: 'aiocqhttp'
+    ev.get_platform_id = lambda: 'snow'
+    ev.get_self_id = lambda: '20001'
+    ev.is_at_or_wake_command = False
+    ev.message_obj = SimpleNamespace(message_id=message_id, raw_message={
+        'post_type': 'message', 'message_type': 'group',
+        'message': [{'type': 'text', 'data': {'text': text}}],
+        'sender': {'card': card, 'nickname': 'KC-红莲'},
+    })
+    ev.bot.call_action.return_value = {'messages': [dict(
+        time=1, message_id='draft', user_id=30000, raw_message=AUTO_RECORD_DRAFT)]}
+    return ev
+
+
+@pytest.fixture
+def score_plugin(plugin_module, tmp_path):
+    obj = plugin(plugin_module, tmp_path)
+    obj.db.get_qq_players_for_teams = AsyncMock(return_value=set())
+    obj.db.set_group_auto_record = AsyncMock()
+    obj._install_platform_permissions()
+    return obj
+
+
+@pytest.mark.parametrize(('card', 'score', 'expected'), [
+    ('KC-红莲', '02', '红莲(替)  0:2  红莲'),
+    ('KC 红莲', '12', '红莲(替)  1:2  红莲'),
+    ('kc红莲', '21', '红莲(替)  2:1  红莲'),
+    ('红莲@DYG', '20', '红莲(替)  0:2  红莲'),
+    ('示例 玩家@KC', '2：0', '示例 玩家  2:0  鸽子'),
+    ('红莲@KC', '20', '红莲(替)  2:0  红莲'),
+])
+def test_automatic_score_matches_card_before_qq(plugin_module, score_plugin, card, score, expected):
+    obj = score_plugin
+    obj._auto_record_groups.add('100')
+    ev = score_event(plugin_module, score, card)
+    obj.db.get_qq_players_for_teams.return_value = {('DYG', '鸽子')}
+
+    assert obj.auto_record_score.custom_filter.filter(ev, {})
+    asyncio.run(obj.auto_record_score(ev))
+
+    obj.db.get_qq_players_for_teams.assert_not_awaited()
+    ev.stop_event.assert_called_once()
+    ev.send.assert_awaited_once()
+    assert expected in ev.send.await_args.args[0]
+    obj.db.insert_report.assert_not_awaited()
+
+
+@pytest.mark.parametrize(('players', 'should_record'), [
+    ({('DYG', '红莲'), ('KC', '没上场的ID')}, True),
+    ({('DYG', '示例 玩家'), ('OTHER', '红莲')}, False),
+    ({('KC', '示例 玩家'), ('DYG', '红莲')}, False),
+    ({('KC', '红莲'), ('DYG', '红莲')}, False),
+])
+def test_automatic_score_fallback_uses_qq_and_both_team_sides(plugin_module, score_plugin, players, should_record):
+    obj = score_plugin
+    obj._auto_record_groups.add('100')
+    ev = score_event(plugin_module, card='别的队红莲')
+    obj.db.get_qq_players_for_teams.return_value = players
+    asyncio.run(obj.auto_record_score(ev))
+    obj.db.get_qq_players_for_teams.assert_awaited_once_with('10001', ('KC', 'DYG'))
+    if should_record:
+        assert '红莲(替)  0:2  红莲' in ev.send.await_args.args[0]
+    else:
+        ev.send.assert_not_awaited()
+        ev.stop_event.assert_not_called()
+
+
+@pytest.mark.parametrize('case', ['off', 'mixed', 'slash', 'zero', 'multiline', 'reply', 'sticker', 'other', 'private', 'self'])
+def test_score_filter_does_not_wake_for_other_messages(plugin_module, score_plugin, case):
+    obj = score_plugin
+    if case != 'off':
+        obj._auto_record_groups.add('100')
+    text = {'mixed': '我打了20', 'slash': '/20', 'zero': '00', 'multiline': '2\n0'}.get(case, '20')
+    ev = score_event(plugin_module, text)
+    if case in {'reply', 'sticker'}:
+        ev.message_obj.raw_message['message'].insert(0, {'type': case, 'data': {}})
+    if case == 'other':
+        ev.get_platform_name = lambda: 'qq_official'
+    if case == 'private':
+        ev.get_group_id = lambda: ''
+    if case == 'self':
+        ev.get_sender_id = ev.get_self_id
+
+    assert not obj.auto_record_score.custom_filter.filter(ev, {})
+    asyncio.run(obj.auto_record_score(ev))
+    ev.bot.call_action.assert_not_awaited()
+    ev.send.assert_not_awaited()
+
+
+def test_automatic_record_switch_is_admin_only_and_changes_only_after_save(plugin_module, score_plugin):
+    obj = score_plugin
+    obj._is_manager = AsyncMock(return_value=False)
+
+    async def run():
+        on = score_event(plugin_module, '/auto on')
+        off = score_event(plugin_module, '/自动记录 off')
+        assert '管理人员' in (await collect(obj.set_auto_record(on)))[0]
+        obj.db.set_group_auto_record.assert_not_awaited()
+        obj._is_manager.return_value = True
+        assert '已开启' in (await collect(obj.set_auto_record(on)))[0]
+        assert obj._auto_record_groups == {'100'}
+        obj.db.set_group_auto_record.assert_awaited_once_with('100', True)
+        assert not obj.auto_record_score.custom_filter.filter(score_event(plugin_module, group='101'), {})
+        obj.db.set_group_auto_record.side_effect = OSError('database offline')
+        assert '保存自动记分设置失败' in (await collect(obj.set_auto_record(off)))[0]
+        assert obj._auto_record_groups == {'100'}
+        obj.db.set_group_auto_record.side_effect = None
+        assert '已关闭' in (await collect(obj.set_auto_record(off)))[0]
+        assert obj._auto_record_groups == set()
+        assert obj.db.set_group_auto_record.await_args.args == ('100', False)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('blocked', ['ban', 'platform'])
+def test_automatic_record_respects_group_and_platform_permission(plugin_module, score_plugin, blocked):
+    obj = score_plugin
+    obj._auto_record_groups.add('100')
+    if blocked == 'ban':
+        obj.db.get_group_ban.return_value = True
+    else:
+        obj.config['platform_command_profiles'] = [{'platform_ids': ['snow'], 'mode': '全部屏蔽'}]
+    ev = score_event(plugin_module)
+    asyncio.run(obj.auto_record_score(ev))
+    ev.bot.call_action.assert_not_awaited()
+    ev.send.assert_not_awaited()
+
+
+def test_automatic_and_manual_scores_share_a_draft_when_history_lags(plugin_module, score_plugin):
+    obj = score_plugin
+    obj._auto_record_groups.add('100')
+    automatic = score_event(plugin_module)
+    manual = score_event(plugin_module, '/记录 "示例 玩家" 21', message_id='manual')
+    other_side = score_event(plugin_module, '21', 'DYG红莲', message_id='score-2')
+    other_side.bot = automatic.bot
+    manual.bot = automatic.bot
+    obj.db.get_qq_players_for_teams.return_value = {('KC', '示例 玩家')}
+
+    async def run():
+        sending, release = asyncio.Event(), asyncio.Event()
+
+        async def send(_):
+            sending.set()
+            await release.wait()
+
+        automatic.send.side_effect = send
+        first = asyncio.create_task(obj.auto_record_score(automatic))
+        await asyncio.wait_for(sending.wait(), timeout=2)
+        second = asyncio.create_task(collect(obj.record_cmd(manual)))
+        await asyncio.sleep(0)
+        assert automatic.bot.call_action.await_count == 1
+        release.set()
+        await asyncio.gather(first, second)
+        assert '红莲(替)  2:0  红莲' in manual.send.await_args.args[0]
+        assert '示例 玩家  2:1  鸽子' in manual.send.await_args.args[0]
+        # History has caught up to the first bot update only.
+        automatic.bot.call_action.return_value['messages'].append(dict(
+            time=2, message_id='reply-1', user_id=20001, raw_message=automatic.send.await_args.args[0]))
+        assert '示例 玩家  2:1  鸽子' in await obj._read_latest_report(other_side)
+        await obj.auto_record_score(other_side)
+        other_side.send.assert_not_awaited()
+        obj.db.get_qq_players_for_teams.assert_not_awaited()
+
+        # A newer report sent by a participant replaces the pending bot updates.
+        automatic.bot.call_action.return_value['messages'].append(dict(
+            time=3, message_id='new-draft', user_id=30000, raw_message=AUTO_RECORD_DRAFT))
+        await obj.auto_record_score(automatic)
+        automatic.send.assert_awaited_once()  # retry of the same QQ message
+        await obj.auto_record_score(other_side)
+        assert '红莲(替)  1:2  红莲' in other_side.send.await_args.args[0]
+        assert '示例 玩家  0:0  鸽子' in other_side.send.await_args.args[0]
+
+    asyncio.run(run())
 
 
 @pytest.fixture
@@ -3397,6 +3584,8 @@ def test_all_custom_filters_are_instantiated_by_registration_with_framework_opti
     assert isinstance(cls.official_queue_cmd.custom_filter, plugin_module.OfficialQueueFilter)
     assert isinstance(cls.review_request.custom_filter, plugin_module.RequestReviewFilter)
     assert isinstance(cls.round_cmd.custom_filter, plugin_module.RoundCommandFilter)
+    assert isinstance(cls.auto_record_score.custom_filter, plugin_module.AutoScoreFilter)
+    assert cls.auto_record_score.custom_filter.raise_error is False
     assert cls.review_request.filter_options == {'priority': 100}
     assert cls.official_queue_cmd.filter_options == {'priority': 10000}
     assert all(fn.custom_filter.raise_error is True for fn in
@@ -3542,13 +3731,14 @@ def test_setting_admins_auto_provisions_after_grant_without_group_password(plugi
 @pytest.mark.parametrize('sync_fails',[False,True])
 def test_initialize_backfills_admin_accounts_without_disabling_db_on_store_failure(plugin_module,tmp_path,monkeypatch,sync_fails):
     obj=plugin(plugin_module,tmp_path)
-    db=SimpleNamespace(initialize=AsyncMock())
+    db=SimpleNamespace(initialize=AsyncMock(), get_auto_record_groups=AsyncMock(return_value={'100'}))
     monkeypatch.setattr(plugin_module,'Database',lambda **kwargs:db)
     obj._friendly_round_display=lambda:None
     obj._get_waiting_queues=Mock(side_effect=RuntimeError('no queue needed in auth test'))
     obj._comparison_webui=SimpleNamespace(sync_accounts=AsyncMock(side_effect=OSError('disk full') if sync_fails else None))
     asyncio.run(obj.initialize())
     assert obj.db_ready and obj.db is db
+    assert obj._auto_record_groups == {'100'}
     obj._comparison_webui.sync_accounts.assert_awaited_once_with()
 
 

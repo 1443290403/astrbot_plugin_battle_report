@@ -1,6 +1,6 @@
 # 战队对战战报插件 —— 需求文档（REQUIREMENTS.md）
 
-> 对应版本：`1.34.1`｜数据库 `SCHEMA_VERSION = 21`｜最后核对：2026-11-10
+> 对应版本：`1.37.0`｜数据库 `SCHEMA_VERSION = 22`｜自动记分核对：2026-11-28
 > 代码基准：本目录（`battle-report/`）当前工作区
 
 ---
@@ -551,6 +551,8 @@ v1.31.1：设置管理员成功后同步密码账号；DB就绪后用`get_team_a
 
 ---
 
+**自动记分（v1.37.0）**。SnowLuma／OneBot QQ 群通过 `/自动记录 on` 或 `/auto on` 开启。`group_auto_record` 表按 QQ 群号保存启用状态，schema v22 幂等建表，既有群默认关闭。只有 `_is_manager` 允许的管理人员可写开关，禁群和平台指令权限对开关和裸比分都生效。处理器接收独立的两位分数或单数字对单数字的冒号格式，`0:0` 为待记占位。群名片完整匹配队标及参赛 ID 时优先使用，大小写宽容只用于队标。没有名片匹配时联查该 QQ 在对阵双方战队的角色与参赛 ID 绑定。用发送者视角填分，唯一匹配的 `0:0` 对阵才更新，已填比分及替补标记保留。自动记分、排表、手动记分与追加轮次共用群锁，刚发出的草稿用于补足平台历史回显延迟。自动记分沿用 `_send_report_text` 发送完整草稿，正式战报由 `/发送` 提交。
+
 ### M-11 群属性、流程帮助与提交限制
 
 - 群名维持友谊群、战报群、主群；未设置时默认友谊群，不新增别名、不改写旧行。
@@ -865,6 +867,7 @@ year = now.year - 1 if month > now.month else now.year
 | **F-01** | `/排表 [规则]` + 名单 | `lineup_cmd` / `_prepare_lineup` / `lineup.parse_lineup` / `generate_template` | 解析 `队伍名: 成员1 成员2` 名单；首行非名单则视为规则；两队各自随机洗牌后按下标配对，生成第一轮 `0:0` 占位 + 空第二轮；人数少的一侧用 `TK` 占位 | M-01、M-02(校验群)、M-10(输出) | `teams`（覆盖式） |
 | **F-02** | `/第N轮 [玩家A [比分] 玩家B]` | `round_cmd`（`RoundCommandFilter` 自定义过滤器）/ `lineup.build_next_round` | 读群聊最近一条战报，追加第 N 轮（N≥2，数字或中文）。完整动态指令匹配即可自定义唤醒，不再二次要求 @/全局前缀标志；平台前置权限与群禁用仍生效；运行期使用稳定注册身份或解包后的函数名识别动态处理器。无参数 → 从上一轮及本轮的空闲存活选手中随机配对（见下）；有参数 → 指定对阵或直接记比分 | M-04(胜者需非 0:0)、M-10(读群历史)、队对齐(见下) | 无 |
 | **F-03** | `/记录 玩家名 比分 [对手]` | `record_cmd` / `lineup.record_from_info` | 找该选手**最后一场未记录**的 `0:0` 对阵填入比分；指定对手且无未记录对阵时，在最新轮次插入新对阵。比分支持 `2:0` 或紧凑 `20` | M-04、M-10、队对齐(见下) | 无 |
+| **F-38** | `/自动记录 on`、`/自动记录 off`，别名 `/auto` | `set_auto_record` / `auto_record_score` | OneBot 管理人员按群开关。开启后按名片或 QQ 绑定填入唯一待记对阵 | M-04、M-10、平台「自动记录」权限 | `group_auto_record` 设置 |
 | **F-38** | LLM 工具 `battle_report_lineup(lineup_text)` | `lineup_tool` / `_prepare_lineup` | 与 F-01 共用完整排表流程；按当前群保存名单，成功只直发一份原文并返回 None，错误文本交回模型。仅在用户明确要求并给出双方名单时调用；私聊/禁用/数据库检查不可绕过 | M-01、M-03、M-10、M-11 | `teams`（覆盖式，不写战报） |
 | **F-39** | QQ 官方群 `/友谊等车`（兼容 `/等车`、`/蹲车`）、`/进队等车`、`/发送群号`、`/离队`、`/解散`（兼容 `/解散队伍`）、`/我也要等车 [车号]`、`/跑路了再见 [车号]`、`/人齐了发车 [车号] 群号`、`/再开一车`、`/等车ID 参赛ID`、`/友谊等车帮助`（兼容 `/等车帮助`） | `official_queue_cmd` / `WaitingQueues` | 官方群多车合并面板、4分钟房间广播、10分钟独立清理及首次满3人一次性重计时、满员超时未入新车可补发一次群号、入退队/满员/发车/解散定向提醒、每日车次编号；原账号关联见 F-40 | M-01、M-03、M-09、M-10、M-11 | 原子 JSON；身份 SQL 见 F-40 |
 | **F-40** | `/等车ID 角色或参赛ID`、`/确认关联 确认码`、`/解除官方关联` | request_official_link / confirm_official_link / revoke_official_links / _identity_qq | 原 QQ 确认 OpenID 对原用户的关联；两端同一原 QQ 身份和已有全部插件权限；保留原 QQ/角色/参赛 ID，支持即时撤销，不信任旧 JSON 展示关联 | M-02、M-03、M-10 | official_user_accounts / official_link_requests；schema v20 |
@@ -1099,6 +1102,7 @@ year = now.year - 1 if month > now.month else now.year
 | **改排行点评** | ① `ranking` 的先发榜单/后点评路径及 `_ranking_commentary` ② `_ai_persona_prompt` 的插件统一人格解析 ③ `ranking_ai_comment`/`ai_persona_id` 配置四处 ④ `tests/test_main.py`、主群帮助与预览 | 复用本次查询的月份、范围与展示函数；不因图片提前 return 漏点评，不把 LLM 失败报成数据库查询失败，不另算积分或导入聊天历史 |
 | **改动态轮次入口** | ① RoundCommandFilter边界与中文/数字/斜杠 ② 平台首位过滤和路由器识别第N轮 ③ 自定义唤醒与@/前缀标志区别、稳定注册身份/partial与__wrapped__解包 ④ 群/DB/历史前置及round_cmd原文直发 ⑤ 实际StarManager绑定+显示名修改+WakingCheckStage+StarRequestSubStage整段验证及重复重载 | 自定义唤醒仅置is_wake，不能因is_at_or_wake_command=False静默退出；不可绕过平台配置或扩大普通聊天匹配 |
 | **改战报原文输出** | ① 排表/记录/轮次三个 handler 的 `_send_report_text` ② `lineup.normalize_duel_spacing` ③ handler 与格式保留测试 ④ README/M-10 | 成功正文不得回到回复整理流程；错误提示正常保留，禁群/私聊/参数检查不能绕过；只规范比分外部分隔，不压缩 ID 内空格 |
+| **改自动记分** | ① `AutoScoreFilter`、群开关和平台权限 ② 名片与 QQ 战队绑定匹配 ③ `lineup.record_automatic_score` ④ 群锁和草稿回显 ⑤ README、友谊群帮助及 OneBot 事件形状测试 | 只有开启的群处理独立比分。两条身份路径共用唯一待记对阵和发送者视角 |
 | **新增一条命令** | ① `main.py` 加 handler + `@filter.command(name, alias={"/"+name})` ② `stats.HELP_SECTIONS` 加段（官方专用等车使用独立 HELP 和 `/帮助 等车`，不混入 OneBot 索引）③ `help_guide.WORKFLOWS` 对应流程补上使用场景 ④ 前置校验（选 `_group_check`/`_require_home`/`_admin_check`）⑤ `tests/` | 别名必须**同时注册带 `/` 与不带 `/`** 两种；`ALL_SECTIONS` 会自动纳入，不用改 |
 | **战报格式加一个头字段**（如 `裁判:`） | ① `parser` 加正则 + `BattleReport` 字段 ② `matches` 表加列 + `SCHEMA_VERSION` + 迁移 ③ `insert_report` ④ `lineup.generate_template` ⑤ 导出还原 `report_to_text`/`format_report` ⑥ CSV 表头 ⑦ **`_header_block` 的头部提取** | M-10：`战队:` 是 3 处的识别标志，别动它 |
 | **对局加一个属性**（如 出场序号/时长） | ① `Duel` dataclass ② `parse_battle_report` ③ `duels` 表 + 迁移 ④ `insert_report` ⑤ **所有读出 duels 的 SELECT**：`get_export_rows`、`get_reports_for_export`、`get_player_match_stats` ⑥ dict 组装处（`get_reports_for_export` 逐字段手写）⑦ `format_duels_block` 还原 ⑧ CSV 列 | ⑤⑥ 是"逐字段罗列"的写法，**漏一个字段就是静默丢数据** |
@@ -1432,6 +1436,7 @@ WHERE d.score_a = 0 AND d.score_b = 0 AND m.winner <> ''
 | `test_winner.py` | 人头赛 / KOF 胜负判定（含替补不扩容、同名首发与替补区分、TK 占位、判罚） |
 | `test_round_custom_filter_wakeup_does_not_require_at_or_prefix_flag`（test_main.py） | 自定义唤醒但@/前缀专用标志为False时，四种中文/数字/斜杠形式实际发送战报，保持双空格、不改全局标志、不入库 |
 | `test_rounds.py` | `/第N轮` 随机配对、未完赛选手排除、本轮胜者重新入池、最新败绩/平分淘汰、重复执行无追加、同名队隔离、后续轮次、记录后再匹配链路、指定对阵、紧凑比分、队对齐、部分成功 |
+| `test_main.py`、`test_database_stats.py` | 自动记分覆盖默认关闭、群管理开关、群及平台隔离、四种群名片格式、QQ 与战队联合匹配、右侧比分、并发草稿更新和 schema v22 重放 |
 | `test_record.py` | `/记录` 找未记录对阵、右侧选手、插入最新轮次 |
 | `test_lineup.py` | 名单解析、模板生成、TK 占位、种子可复现 |
 | `test_match_stats.py` | 友谊/无双计算（含漏记兜底回归）、**14 列排行**的单元格值/列对齐/并列名次、`format_player_record` 的踢馆三次数行、**`is_kof` 真值表与规则门控**。**v1.15.0 未改动且继续通过** —— 这是「未结算路径仍是 14 列、行为逐字不变」的验收。另含**文案口吻锚点**：抬头行断言含「喵」（如 `lines[0] == "🏆 个人积分榜（全部）喵～"`），而 `format_player_record` 断言**第二行数据行逐字不变** —— 语气只进句子、不进字段（§5-M10、§10.4-31） |
