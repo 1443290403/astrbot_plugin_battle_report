@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.37.2-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.38.0-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -104,9 +104,9 @@
 - OneBot 平台指令白名单勾选「记录」或「自动记录」即可使用，两个斜杠命令可直接触发。
 
 ### 📤 提交战报 (/发送)
-- 粘贴填好比分的战报即可入库（`/战报` 仍可用）
-- 支持**回复引用**战报消息，也支持一次粘贴**多份**逐份入库
-- **友谊赛与踢馆都走这里**，按首行自动识别（`战队: A VS B` / `A踢馆B`）
+- 战报群直接发一份填好比分的**纯文本战报**，校验通过后自动入库。自动入口与 `/发送` 共用平台「发送」权限和「仅管理员可提交战报」设置。
+- 一次提交多份或提交合并转发时，用 `/发送` 粘贴文本，或引用原消息再发 `/发送`（`/战报` 仍可用）。
+- 友谊赛与踢馆按首行自动识别（`战队: A VS B` / `A踢馆B`）。
 - 自动判定胜负并回复**战报 ID**（用于删除）、逐场对阵结果
 - 校验：战报必须包含本群绑定的战队；对局数不足 `min_duels`（默认 3）视为未完成；
   胜负未定会拒收并列出未填的对局
@@ -498,7 +498,7 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[下载 v1.37.2 安装包](https://github.com/1443290403/astrbot_plugin_battle_report/raw/refs/heads/install-packages/astrbot_plugin_battle_report-1.37.2.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[下载 v1.38.0 安装包](https://github.com/1443290403/astrbot_plugin_battle_report/raw/refs/heads/install-packages/astrbot_plugin_battle_report-1.38.0.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
@@ -544,6 +544,10 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.38.0
+
+- 战报群直接发送一份纯文本友谊赛或踢馆战报，校验通过后自动入库并回复战报 ID。引用、合并转发和多份战报通过 `/发送` 提交。
 
 ### v1.37.2
 

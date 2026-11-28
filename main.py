@@ -45,7 +45,11 @@ from .lineup import _int_to_cn, format_duel_results, format_raid_results
 from .battle_report_parser import (
     KIND_FRIENDLY,
     KIND_RAID,
+    ROUND_RE,
     TEAM_RE,
+    TIME_RE,
+    _BARE_DATE_RE,
+    _RAID_START_RE,
     _TOKEN_MONTH_RE,
     _cn_to_int,
     _clean_player_name,
@@ -99,12 +103,9 @@ class AutoRecordCommandFilter(CustomFilter):
         return event.get_platform_name() == "aiocqhttp" and _auto_record_action(event) is not None
 
 
-def _automatic_score(event: AstrMessageEvent) -> tuple[int, int] | None:
-    if getattr(event, "get_platform_name", lambda: "")() != "aiocqhttp" or not event.get_group_id():
-        return None
-    raw = getattr(event.message_obj, "raw_message", None)
-    if (callback_field(raw, "post_type") != "message" or callback_field(raw, "message_type") != "group"
-            or event.get_sender_id() == event.get_self_id()):
+def _onebot_group_text(event: AstrMessageEvent) -> str | None:
+    raw = getattr(getattr(event, "message_obj", None), "raw_message", None)
+    if callback_field(raw, "post_type") != "message" or callback_field(raw, "message_type") != "group":
         return None
     segments = callback_field(raw, "message")
     if not isinstance(segments, list) or not segments:
@@ -117,7 +118,16 @@ def _automatic_score(event: AstrMessageEvent) -> tuple[int, int] | None:
         if not isinstance(part, str):
             return None
         parts.append(part)
-    text = "".join(parts).strip()
+    return "".join(parts).strip()
+
+
+def _automatic_score(event: AstrMessageEvent) -> tuple[int, int] | None:
+    if (getattr(event, "get_platform_name", lambda: "")() != "aiocqhttp" or not event.get_group_id()
+            or event.get_sender_id() == event.get_self_id()):
+        return None
+    text = _onebot_group_text(event)
+    if not text:
+        return None
     score = lineup.parse_score_token(text) if _AUTO_SCORE_RE.fullmatch(text) else None
     return score if score != (0, 0) else None
 
@@ -294,6 +304,44 @@ def _is_report_text(text: str) -> bool:
     return bool(TEAM_RE.match(first)) or is_raid_header(first)
 
 
+def _single_report_text(event: AstrMessageEvent) -> str | None:
+    """只读取成员直接发送的单份纯文本战报。"""
+    sender = event.get_sender_id()
+    if not event.get_group_id() or not sender or str(sender) == str(event.get_self_id()):
+        return None
+    parts = event.get_messages()
+    if not parts or any(not isinstance(part, Plain) or not isinstance(part.text, str) for part in parts):
+        return None
+    platform = event.get_platform_name()
+    if platform == "aiocqhttp":
+        # 原始消息段能识别适配器未呈现的合并转发、引用和附件。
+        text = _onebot_group_text(event)
+    else:
+        if platform in QUEUE_PLATFORMS:
+            raw = getattr(getattr(event, "message_obj", None), "raw_message", None)
+            if callback_field(raw, "message_reference") or str(callback_field(raw, "message_type")) == "103":
+                return None
+        text = "".join(part.text for part in parts).strip()
+    if not text:
+        return None
+    header, *body = text.splitlines()
+    if TEAM_RE.match(header):
+        report_body = any(TIME_RE.match(line) or ROUND_RE.match(line) for line in body)
+    elif is_raid_header(header):
+        report_body = any(_BARE_DATE_RE.match(line) or _RAID_START_RE.match(line) for line in body)
+    else:
+        return None
+    if not report_body:
+        return None
+    chunks = split_reports(text)
+    return chunks[0] if len(chunks) == 1 else None
+
+
+class SingleReportFilter(CustomFilter):
+    def filter(self, event: AstrMessageEvent, cfg) -> bool:
+        return _single_report_text(event) is not None
+
+
 def _parse_chunk(chunk: str) -> "ParseResult":
     """按首行分流解析：`A踢馆B` 走踢馆解析器，其余按友谊赛解析。
 
@@ -306,7 +354,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.37.2")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.38.0")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -2150,24 +2198,43 @@ class BattleReportPlugin(Star):
         for start in range(0, len(nodes), 100):
             yield event.chain_result([Nodes(nodes[start:start + 100])])
 
+    @filter.custom_filter(SingleReportFilter, False, priority=50)
+    async def auto_submit_report(self, event: AstrMessageEvent):
+        """战报群中直接粘贴一份战报时自动提交。"""
+        if not self._command_allowed(event, "发送"):
+            return
+        report = _single_report_text(event)
+        if report is not None:
+            async for response in self._submit_report(event, automatic_report=report):
+                yield response
+
     @filter.command("发送", alias={"/发送", "战报", "/战报"})
     async def submit_report(self, event: AstrMessageEvent):
         """提交战报（可一次粘贴多份，按『战队:』行拆分）"""
+        async for response in self._submit_report(event):
+            yield response
+
+    async def _submit_report(self, event: AstrMessageEvent, *, automatic_report: str | None = None):
         group_id = event.get_group_id()
         if not group_id:
             yield event.plain_result("❌ 禁止私聊提交战报喵，请到本战队的战报群使用 /发送。")
             return
         err = await self._group_check(event)
         if err:
-            yield event.plain_result(err)
+            if automatic_report is None:
+                yield event.plain_result(err)
             return
         home_team, role = await self._get_group_settings(group_id)
+        if automatic_report is not None:
+            if role != help_guide.REPORT_GROUP:
+                return
+            event.should_call_llm(True)
         if not home_team or role is None:
             yield event.plain_result(help_guide.render_setup_guide(
                 home_team, role, required_type="战报群",
             ))
             return
-        if role != "战报群":
+        if role != help_guide.REPORT_GROUP:
             yield event.plain_result(
                 f"❌ 只有战报群可以提交战报喵，本群用途是{role}，请把完整战报发到本战队的战报群。\n"
                 "发 /帮助 战报群 可以先查看提交、修改和删除流程。"
@@ -2177,28 +2244,25 @@ class BattleReportPlugin(Star):
             yield event.plain_result("❌ 当前配置下只有战队管理员、群管理/群主或 AstrBot 管理员能提交战报喵。")
             return
 
-        raw = event.get_message_str()
-        payload = _strip_command(raw, _SUBMIT_CMDS)
-
-        # 无参数且无引用时直接提示
-        if not payload.strip() and not await self._has_reply(event):
-            yield event.plain_result(
-                "把战报给我喵～\n"
-                "· /发送 + 直接粘贴战报文本\n"
-                "· 或引用合并转发的那条战报消息，再发 /发送"
-            )
-            return
-
-        # 优先从回复引用（含合并转发）提取战报
-        reply_reports = await self._extract_reply_reports(event)
-        from_reply = bool(reply_reports)
-        if reply_reports:
-            report_chunks = reply_reports
+        from_reply = False
+        if automatic_report is not None:
+            report_chunks = [automatic_report]
         else:
-            report_chunks = split_reports(payload)
-        if not report_chunks:
-            yield event.plain_result("❌ 战报是空的喵…")
-            return
+            payload = _strip_command(event.get_message_str(), _SUBMIT_CMDS)
+            if not payload.strip() and not await self._has_reply(event):
+                yield event.plain_result(
+                    "把战报给我喵～\n"
+                    "· /发送 + 直接粘贴战报文本\n"
+                    "· 或引用合并转发的那条战报消息，再发 /发送"
+                )
+                return
+            # 显式提交优先从回复引用（含合并转发）提取战报。
+            reply_reports = await self._extract_reply_reports(event)
+            from_reply = bool(reply_reports)
+            report_chunks = reply_reports or split_reports(payload)
+            if not report_chunks:
+                yield event.plain_result("❌ 战报是空的喵…")
+                return
 
         # 逐个解析：失败不阻断后续战报，记录报错（含行号）后跳过该份
         reply_hint = (

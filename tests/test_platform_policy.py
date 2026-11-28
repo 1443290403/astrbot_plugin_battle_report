@@ -198,7 +198,7 @@ def test_catalogue_and_configuration_cover_every_registered_command():
                     if kw.arg == 'alias':
                         aliases.update({a: key for a in ast.literal_eval(kw.value)})
     expected.update(round_cmd='第N轮', review_request='申请审批',
-                    set_auto_record='自动记录', auto_record_score='自动记录')
+                    set_auto_record='自动记录', auto_record_score='自动记录', auto_submit_report='发送')
     aliases.update({name: '自动记录' for name in ('自动记录', '/自动记录', 'auto', '/auto')})
     assert policy.HANDLER_COMMANDS == expected
     assert policy.COMMAND_ALIASES == aliases

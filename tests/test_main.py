@@ -1554,6 +1554,143 @@ def report(group='100', team='DYG', colon=':'):
     return f'战队{colon} KC VS {team}\n时间: 2026.08.01\n规则: 人头赛\n地点: {group}\n------第一轮------\n甲 2:0 乙'
 
 
+@pytest.fixture
+def auto_report_setup(plugin_module, tmp_path):
+    obj = plugin(plugin_module, tmp_path)
+    obj._install_platform_permissions()
+
+    def make_event(text, group='100', platform='aiocqhttp'):
+        ev = event(text, group=group, messages=[plugin_module.Plain(text=text)])
+        ev.get_self_id = lambda: '20001'
+        ev.get_platform_name = lambda: platform
+        ev.get_platform_id = lambda: 'qq-connection'
+        ev.is_at_or_wake_command = False
+        ev.message_obj = SimpleNamespace(raw_message={
+            'post_type': 'message', 'message_type': 'group',
+            'message': [{'type': 'text', 'data': {'text': text}}],
+        })
+        return ev
+
+    return obj, make_event
+
+
+@pytest.mark.parametrize(('text', 'kind'), [
+    (report(group='123456', colon='：'), 'friendly'),
+    ('KC踢馆DYG\n规则：OCG.2026.7.1.MATCH\n2026.8.30 21:00\n踢馆开始！\n甲 2:0 乙(馆主)', 'raid'),
+])
+def test_plain_single_report_uses_normal_submission_and_receipt(auto_report_setup, text, kind):
+    obj, make_event = auto_report_setup
+    ev = make_event(text)
+    responses = asyncio.run(collect(obj.auto_submit_report(ev)))
+
+    assert obj.auto_submit_report.custom_filter.filter(ev, {})
+    assert '战报记好啦' in responses[0] and 'ID 123' in responses[0]
+    obj.db.insert_report.assert_awaited_once()
+    saved, winner, home, original = obj.db.insert_report.await_args.args
+    assert (saved.kind, saved.group_id, saved.submitted_by, winner, home, original) == (
+        kind, '100', '10001', 'KC', 'KC', text,
+    )
+    ev.should_call_llm.assert_called_once_with(True)
+    ev.bot.call_action.assert_not_awaited()
+
+
+@pytest.mark.parametrize('case', ['ordinary', 'heading_only', 'raid_chat', 'multiple', 'forward',
+                                  'raw_forward', 'reply', 'attachment', 'manual', 'private', 'self'])
+def test_auto_submit_ignores_other_messages_before_db(plugin_module, auto_report_setup, case):
+    obj, make_event = auto_report_setup
+    text = {
+        'ordinary': '来打友谊', 'heading_only': '战队: KC VS DYG', 'raid_chat': '今天KC踢馆DYG\n有人参加吗',
+        'multiple': report() + '\n\n' + report(team='BAR'), 'manual': '/发送\n' + report(),
+    }.get(case, report())
+    ev = make_event(text, group='' if case == 'private' else '100')
+    if case == 'self':
+        ev.get_sender_id = ev.get_self_id
+    if case in {'forward', 'reply', 'attachment'}:
+        component = {'forward': plugin_module.Nodes, 'reply': plugin_module.Reply, 'attachment': plugin_module.Image}[case]
+        ev.get_messages = lambda: [plugin_module.Plain(text=text), component()]
+    if case == 'raw_forward':
+        # 即使适配器只保留了纯文本消息段，原始段仍能识别合并转发。
+        ev.message_obj.raw_message['message'].append({'type': 'forward', 'data': {'id': 'hidden-forward'}})
+
+    assert not obj.auto_submit_report.custom_filter.filter(ev, {})
+    assert asyncio.run(collect(obj.auto_submit_report(ev))) == []
+    obj.db.get_group_ban.assert_not_awaited()
+    obj.db.insert_report.assert_not_awaited()
+    ev.bot.call_action.assert_not_awaited()
+    ev.should_call_llm.assert_not_called()
+
+
+@pytest.mark.parametrize(('case', 'expected'), [
+    ('friendly_group', None), ('main_group', None), ('no_type', None), ('banned', None),
+    ('platform_denied', None), ('official_default', None),
+    ('no_team', '绑定本群战队'), ('admin_only', '能提交战报'), ('wrong_team', '未包含本群战队'),
+    ('incomplete', '没分出胜负'), ('invalid_date', '时间格式或日期无效'), ('too_short', '对局不足'),
+])
+def test_automatic_report_cannot_bypass_existing_submission_checks(auto_report_setup, case, expected):
+    obj, make_event = auto_report_setup
+    text = report()
+    if case == 'incomplete':
+        text = text.replace('2:0', '0:0')
+    if case == 'invalid_date':
+        text = text.replace('2026.08.01', '2026.13.01')
+    ev = make_event(text, platform='qq_official' if case == 'official_default' else 'aiocqhttp')
+    if case in {'friendly_group', 'main_group', 'no_type'}:
+        obj.db.get_group_chat_type_setting.return_value = {'friendly_group': '友谊群', 'main_group': '主群'}.get(case)
+    if case in {'no_team', 'wrong_team'}:
+        obj.db.get_group_home.return_value = 'BAR' if case == 'wrong_team' else None
+    if case == 'banned':
+        obj.db.get_group_ban.return_value = True
+    if case == 'platform_denied':
+        obj.config['platform_command_defaults'] = {'aiocqhttp': {'mode': '全部屏蔽'}}
+    if case == 'admin_only':
+        obj.config['submit_requires_admin'] = True
+        ev.get_group.return_value = None
+    if case == 'too_short':
+        obj.config['min_duels'] = 3
+
+    responses = asyncio.run(collect(obj.auto_submit_report(ev)))
+    if expected:
+        assert expected in responses[0]
+    else:
+        assert responses == []
+    obj.db.insert_report.assert_not_awaited()
+    ev.bot.call_action.assert_not_awaited()
+
+
+def test_automatic_report_reuses_duplicate_receipt(auto_report_setup, plugin_module):
+    obj, make_event = auto_report_setup
+    ev = make_event(report())
+    obj.db.insert_report.side_effect = plugin_module.DuplicateReportError(27)
+    response = asyncio.run(collect(obj.auto_submit_report(ev)))[0]
+    assert '已经有了' in response and 'ID 27' in response
+    obj.db.insert_report.assert_awaited_once()
+
+
+@pytest.mark.parametrize('platform', ['qq_official', 'qq_official_webhook'])
+def test_official_single_report_uses_selected_send_permission(auto_report_setup, platform):
+    obj, make_event = auto_report_setup
+    obj.config['platform_command_profiles'] = [{'platform_ids': ['qq-connection'], 'allowed_commands': ['发送']}]
+    ev = make_event(report(), platform=platform)
+    ev.message_obj.raw_message['message_type'] = 103
+    assert asyncio.run(collect(obj.auto_submit_report(ev))) == []
+    obj.db.insert_report.assert_not_awaited()
+    ev.message_obj.raw_message['message_type'] = 0
+    assert 'ID 123' in asyncio.run(collect(obj.auto_submit_report(ev)))[0]
+
+
+def test_manual_send_still_submits_multiple_reports_from_forward(auto_report_setup, plugin_module):
+    obj, make_event = auto_report_setup
+    ev = make_event('/发送')
+    ev.get_messages = lambda: [plugin_module.Reply(id='100')]
+    ev.bot.call_action.side_effect = [
+        {'message': [{'type': 'forward', 'data': {'id': 'merged'}}]},
+        {'messages': [{'content': [{'type': 'text', 'data': {'text': text}}]}
+                      for text in (report(), report(team='BAR'))]},
+    ]
+    assert len(asyncio.run(collect(obj.submit_report(ev)))) == 1
+    assert [c.args[0].team_b for c in obj.db.insert_report.await_args_list] == ['DYG', 'BAR']
+
+
 @pytest.mark.parametrize('super_admin', [False, True])
 def test_private_submissions_are_always_blocked(plugin_module, tmp_path, super_admin):
     obj = plugin(plugin_module, tmp_path)

@@ -32,6 +32,7 @@ HANDLER_COMMANDS = {
     "auto_record_score": "自动记录",
     "record_cmd": "记录",
     "submit_report": "发送",
+    "auto_submit_report": "发送",
     "ranking": "排行",
     "settle": "结算",
     "reset_settle": "重置结算",
