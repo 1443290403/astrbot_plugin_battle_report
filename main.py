@@ -19,6 +19,7 @@ import json
 import re
 import time
 from collections import defaultdict, deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -63,7 +64,7 @@ from .battle_report_parser import (
     parse_raid_report,
     split_reports,
 )
-from .database import Database, DuplicateReportError
+from .database import Database, DuplicateReportError, report_write_timings
 
 _SUBMIT_CMDS = ("发送", "/发送", "战报", "/战报")
 _LINEUP_CMDS = ("排表", "/排表")
@@ -147,6 +148,62 @@ class _RecentDrafts:
     sent: deque[str] = field(default_factory=lambda: deque(maxlen=50))
     recorded_messages: deque[str] = field(default_factory=lambda: deque(maxlen=50))
     sent_at: float = 0
+
+
+_REPORT_REPLY_TIMING = "battle_report.reply_timing"
+
+
+class _ReportTiming:
+    """Correlate a single command's handler, database, and reply timing."""
+
+    def __init__(self, event: AstrMessageEvent, operation: str):
+        self.started_at = time.monotonic()
+        self.trace_id = uuid4().hex[:12]
+        self.operation = operation
+        self.platform = getattr(event, "get_platform_name", lambda: "")()
+        self.connection = getattr(event, "get_platform_id", lambda: "")()
+        self.group_id = event.get_group_id()
+        self.message_id = getattr(getattr(event, "message_obj", None), "message_id", None)
+        self.phases: dict[str, float] = {}
+        self.log("插件开始")
+
+    @contextmanager
+    def measure(self, phase: str):
+        start = time.monotonic()
+        try:
+            yield
+        finally:
+            self.phases[phase] = self.phases.get(phase, 0) + time.monotonic() - start
+
+    @contextmanager
+    def write(self):
+        token = report_write_timings.set(self.phases)
+        try:
+            with self.measure("db_write"):
+                yield
+        finally:
+            report_write_timings.reset(token)
+
+    def log(self, stage: str, **details):
+        elapsed = (time.monotonic() - self.started_at) * 1000
+        phases = (f"{key}_ms={seconds * 1000:.1f}" for key, seconds in self.phases.items())
+        fields = (f"{key}={value}" for key, value in details.items())
+        logger.info(
+            "[战报耗时] trace=%s operation=%s platform=%s connection=%s group=%s message_id=%s stage=%s total_ms=%.1f %s",
+            self.trace_id, self.operation, self.platform, self.connection, self.group_id,
+            self.message_id, stage, elapsed, " ".join((*phases, *fields)),
+        )
+
+    @contextmanager
+    def framework_reply(self, event: AstrMessageEvent):
+        self.log("移交框架回复")
+        pending = (self, time.monotonic())
+        event.set_extra(_REPORT_REPLY_TIMING, pending)
+        try:
+            yield
+        finally:
+            if event.get_extra(_REPORT_REPLY_TIMING) is pending:
+                event.set_extra(_REPORT_REPLY_TIMING, None)
 
 
 def _review_scope(event) -> tuple[str, str] | None:
@@ -354,7 +411,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.39.3")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.39.4")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -1280,9 +1337,10 @@ class BattleReportPlugin(Star):
             recent.sent_at = time.monotonic()
         logger.info("战报原文已按纯文本直接发送")
 
-    async def _prepare_lineup(self, event: AstrMessageEvent, payload: str):
+    async def _prepare_lineup(self, event: AstrMessageEvent, payload: str, timing: _ReportTiming):
         """命令与 LLM 工具共用群检查、名单解析、保存及模板生成。"""
-        err = await self._group_check(event)
+        with timing.measure("group_check"):
+            err = await self._group_check(event)
         if err:
             return [err + _HELP_HINT], None
         group_id = event.get_group_id()
@@ -1300,7 +1358,8 @@ class BattleReportPlugin(Star):
                 "a队:云玩家 萌新 遗老\n"
                 "b队:复读机 鸽子 柠檬"
             ], None
-        result = lineup.parse_lineup(payload, self.config.get("default_rule", "2/3【KOF】"))
+        with timing.measure("parse"):
+            result = lineup.parse_lineup(payload, self.config.get("default_rule", "2/3【KOF】"))
         if result.errors:
             return [
                 "❌ 排表没成功喵：\n" + "\n".join(result.errors)
@@ -1310,7 +1369,8 @@ class BattleReportPlugin(Star):
         if len(result.teams) < 2:
             return ["❌ 至少要两支队伍才排得起来喵。" + _HELP_HINT], None
 
-        await self.db.replace_teams(group_id, result.teams)
+        with timing.write():
+            await self.db.replace_teams(group_id, result.teams)
 
         (team_a, players_a), (team_b, players_b) = result.teams[0], result.teams[1]
         today = datetime.now().strftime("%Y-%m-%d")
@@ -1322,15 +1382,25 @@ class BattleReportPlugin(Star):
 
         return [], gen
 
-    async def _publish_lineup(self, event: AstrMessageEvent, payload: str) -> list[str]:
+    async def _publish_lineup(self, event: AstrMessageEvent, payload: str, timing: _ReportTiming) -> list[str]:
         group_id = str(event.get_group_id())
+        lock_start = time.monotonic()
         async with self._draft_locks[group_id]:
-            messages, gen = await self._prepare_lineup(event, payload)
+            timing.phases["draft_lock"] = time.monotonic() - lock_start
+            messages, gen = await self._prepare_lineup(event, payload, timing)
             if gen is None:
                 return messages
             if group_id in self._auto_record_groups or group_id in self._recent_drafts:
-                await self._read_latest_report(event)
-            await self._send_report_text(event, gen.template)
+                with timing.measure("group_history"):
+                    await self._read_latest_report(event)
+            timing.log("开始直发")
+            try:
+                with timing.measure("direct_send"):
+                    await self._send_report_text(event, gen.template)
+            except BaseException:
+                timing.log("直发未完成")
+                raise
+            timing.log("直发返回")
             for warning in gen.warnings:
                 await event.send(event.plain_result(warning))
             return []
@@ -1338,10 +1408,12 @@ class BattleReportPlugin(Star):
     @filter.command("排表", alias={"/排表"})
     async def lineup_cmd(self, event: AstrMessageEvent):
         """排表：解析名单 → 存库 → 生成随机配对模板。"""
+        timing = _ReportTiming(event, "排表")
         messages = await self._publish_lineup(
-            event, _strip_command(event.get_message_str(), _LINEUP_CMDS))
+            event, _strip_command(event.get_message_str(), _LINEUP_CMDS), timing)
         for message in messages:
-            yield event.plain_result(message)
+            with timing.framework_reply(event):
+                yield event.plain_result(message)
 
     @filter.llm_tool(name="battle_report_lineup")
     async def lineup_tool(self, event: AstrMessageEvent, lineup_text: str):
@@ -1366,7 +1438,8 @@ class BattleReportPlugin(Star):
         # 工具参数通常没有命令词；别把“排表队:选手”中的队名前缀删掉。
         if re.match(r"^/?排表(?:\s|$)", payload):
             payload = _strip_command(payload, _LINEUP_CMDS)
-        messages = await self._publish_lineup(event, payload)
+        timing = _ReportTiming(event, "AI排表")
+        messages = await self._publish_lineup(event, payload, timing)
         if messages:
             return "\n\n".join(messages)
         # 工具已直发；清除待处理结果，防止 AstrBot 工具执行器再次发送遗留消息。
@@ -2198,6 +2271,14 @@ class BattleReportPlugin(Star):
         for start in range(0, len(nodes), 100):
             yield event.chain_result([Nodes(nodes[start:start + 100])])
 
+    @filter.after_message_sent()
+    async def _report_reply_finished(self, event: AstrMessageEvent):
+        pending = event.get_extra(_REPORT_REPLY_TIMING)
+        if pending is not None:
+            timing, started_at = pending
+            event.set_extra(_REPORT_REPLY_TIMING, None)
+            timing.log("框架回复结束", reply_ms=f"{(time.monotonic() - started_at) * 1000:.1f}")
+
     @filter.custom_filter(SingleReportFilter, False, priority=50)
     async def auto_submit_report(self, event: AstrMessageEvent):
         """战报群中直接粘贴一份战报时自动提交。"""
@@ -2215,16 +2296,27 @@ class BattleReportPlugin(Star):
             yield response
 
     async def _submit_report(self, event: AstrMessageEvent, *, automatic_report: str | None = None):
+        operation = "自动入库" if automatic_report is not None else "发送"
+        timing = _ReportTiming(event, operation)
+        async for response in self._prepare_report_submission(event, automatic_report, timing):
+            with timing.framework_reply(event):
+                yield response
+
+    async def _prepare_report_submission(
+        self, event: AstrMessageEvent, automatic_report: str | None, timing: _ReportTiming,
+    ):
         group_id = event.get_group_id()
         if not group_id:
             yield event.plain_result("❌ 禁止私聊提交战报喵，请到本战队的战报群使用 /发送。")
             return
-        err = await self._group_check(event)
+        with timing.measure("group_check"):
+            err = await self._group_check(event)
         if err:
             if automatic_report is None:
                 yield event.plain_result(err)
             return
-        home_team, role = await self._get_group_settings(group_id)
+        with timing.measure("group_settings"):
+            home_team, role = await self._get_group_settings(group_id)
         if automatic_report is not None:
             if role != help_guide.REPORT_GROUP:
                 return
@@ -2240,9 +2332,12 @@ class BattleReportPlugin(Star):
                 "发 /帮助 战报群 可以先查看提交、修改和删除流程。"
             )
             return
-        if self.config.get("submit_requires_admin", False) and not await self._is_manager(event):
-            yield event.plain_result("❌ 当前配置下只有战队管理员、群管理/群主或 AstrBot 管理员能提交战报喵。")
-            return
+        if self.config.get("submit_requires_admin", False):
+            with timing.measure("permission"):
+                can_submit = await self._is_manager(event)
+            if not can_submit:
+                yield event.plain_result("❌ 当前配置下只有战队管理员、群管理/群主或 AstrBot 管理员能提交战报喵。")
+                return
 
         from_reply = False
         if automatic_report is not None:
@@ -2257,7 +2352,8 @@ class BattleReportPlugin(Star):
                 )
                 return
             # 显式提交优先从回复引用（含合并转发）提取战报。
-            reply_reports = await self._extract_reply_reports(event)
+            with timing.measure("reply_lookup"):
+                reply_reports = await self._extract_reply_reports(event)
             from_reply = bool(reply_reports)
             report_chunks = reply_reports or split_reports(payload)
             if not report_chunks:
@@ -2272,7 +2368,8 @@ class BattleReportPlugin(Star):
         parsed: list = []
         fail_msgs: list[str] = []
         for i, chunk in enumerate(report_chunks, 1):
-            result = _parse_chunk(chunk)
+            with timing.measure("parse"):
+                result = _parse_chunk(chunk)
             if result.errors:
                 fail_msgs.append(
                     f"❌ 第 {i} 份战报看不懂喵：\n"
@@ -2325,7 +2422,8 @@ class BattleReportPlugin(Star):
                 continue
 
             # 判定胜者：胜负未定则不记录
-            winner = determine_match_winner(report)
+            with timing.measure("validate"):
+                winner = determine_match_winner(report)
             if winner is None:
                 if report.kind == KIND_RAID:
                     # 踢馆没有轮次，也没拿 0:0 当「未完成」的口径（0:0 就是空位）
@@ -2381,7 +2479,8 @@ class BattleReportPlugin(Star):
                 home_result = f"本场胜者是 {winner} 喵"
 
             try:
-                match_id = await self.db.insert_report(report, winner, home_team, chunk)
+                with timing.write():
+                    match_id = await self.db.insert_report(report, winner, home_team, chunk)
             except DuplicateReportError as e:
                 # match_id 为 None：并发兜底下没回查到对方（刚被删）。降级提示。
                 if e.match_id:
@@ -2404,6 +2503,8 @@ class BattleReportPlugin(Star):
                     f"❌ 写不进去喵：{report.team_a} VS {report.team_b} | {report.match_time}\n{e}"
                 )
                 continue
+
+            timing.log("入库完成", report_id=match_id)
 
             # 汇总 + 每场对阵结果（供核对）
             if report.kind == KIND_RAID:

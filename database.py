@@ -11,6 +11,7 @@ import secrets
 import json
 from datetime import date
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Any
 
 import aiomysql
@@ -40,10 +41,17 @@ _DB_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
 # MySQL 唯一键冲突（ER.DUP_ENTRY）
 _DUP_ENTRY = 1062
+report_write_timings: ContextVar[dict[str, float] | None] = ContextVar("report_write_timings", default=None)
 _DAILY_FRIENDLY_COUNTS = """SELECT match_time, team_a, team_b, winner, COUNT(*) AS match_count
                            FROM matches WHERE home_team = %s AND kind = 'friendly'
                              AND match_time BETWEEN %s AND %s
                            GROUP BY match_time, team_a, team_b, winner"""
+
+
+def _record_write_time(phase: str, start: float) -> None:
+    timings = report_write_timings.get()
+    if timings is not None:
+        timings[phase] = timings.get(phase, 0) + time.monotonic() - start
 
 
 class DuplicateReportError(Exception):
@@ -557,7 +565,10 @@ class Database:
     async def _locked_connection(self, name: str, busy_message: str):
         assert self.pool is not None
         key = hashlib.sha256(name.encode()).hexdigest()
+        pool_start = time.monotonic()
         async with self.pool.acquire() as conn:
+            _record_write_time("pool_wait", pool_start)
+            lock_start = time.monotonic()
             try:
                 async with conn.cursor() as cur:
                     await cur.execute("SELECT GET_LOCK(%s, 10)", (key,))
@@ -565,6 +576,8 @@ class Database:
             except BaseException:
                 conn.close()
                 raise
+            finally:
+                _record_write_time("lock_request", lock_start)
             if acquired != 1:
                 raise RuntimeError(busy_message)
             try:
@@ -590,6 +603,7 @@ class Database:
         """
         fingerprint = report_fingerprint(report, home_team)
         async with self._report_write_connection() as conn:
+            transaction_start = time.monotonic()
             await conn.begin()
             try:
                 async with conn.cursor() as cur:
@@ -688,6 +702,8 @@ class Database:
             except BaseException:
                 await conn.rollback()
                 raise
+            finally:
+                _record_write_time("transaction", transaction_start)
 
     async def delete_match(self, group_id: str, match_id: int) -> bool:
         """删除指定群、指定 ID 的战报及其关联对局（校验群归属），返回是否删除成功。
@@ -730,7 +746,10 @@ class Database:
     async def replace_teams(self, group_id: str, teams: list[tuple[str, list[str]]]) -> None:
         """覆盖写入某群的战队名单（先清空再写入）。"""
         assert self.pool is not None
+        pool_start = time.monotonic()
         async with self.pool.acquire() as conn:
+            _record_write_time("pool_wait", pool_start)
+            transaction_start = time.monotonic()
             await conn.begin()
             try:
                 async with conn.cursor() as cur:
@@ -746,6 +765,8 @@ class Database:
             except Exception:
                 await conn.rollback()
                 raise
+            finally:
+                _record_write_time("transaction", transaction_start)
 
     # ---------- 群主体绑定 ----------
 

@@ -13,7 +13,7 @@ import sys
 import types
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 
@@ -88,7 +88,8 @@ def plugin_module(monkeypatch):
     module('astrbot.api', AstrBotConfig=dict, logger=logging.getLogger('test_plugin'))
     module('astrbot.api.event', AstrMessageEvent=object, filter=SimpleNamespace(
         command=command, llm_tool=llm_tool, custom_filter=custom_filter,
-        on_astrbot_loaded=lambda: lambda fn: fn, on_platform_loaded=lambda: lambda fn: fn))
+        on_astrbot_loaded=lambda: lambda fn: fn, on_platform_loaded=lambda: lambda fn: fn,
+        after_message_sent=lambda: lambda fn: fn))
     module('astrbot.api.event.filter', CustomFilter=CustomFilter)
     module('astrbot.api.message_components', **{
         name: type(name, (Component,), {}) for name in ['At', 'File', 'Image', 'Node', 'Nodes', 'Plain', 'Reply']})
@@ -1660,6 +1661,48 @@ def test_plain_single_report_uses_normal_submission_and_receipt(auto_report_setu
     )
     ev.should_call_llm.assert_called_once_with(True)
     ev.bot.call_action.assert_not_awaited()
+
+
+def test_single_report_timing_correlates_database_and_framework_reply(auto_report_setup, caplog):
+    obj, make_event = auto_report_setup
+    text = report()
+    ev = make_event(text)
+    ev.message_obj.message_id = 'fixture-message'
+    caplog.set_level(logging.INFO, logger='test_plugin')
+
+    async def run():
+        responses = obj.auto_submit_report(ev)
+        assert 'ID 123' in await anext(responses)
+        await obj._report_reply_finished(ev)
+        await obj._report_reply_finished(ev)
+        assert await collect(responses) == []
+
+    asyncio.run(run())
+    entries = [entry for entry in caplog.messages if entry.startswith('[战报耗时]')]
+    assert [re.search(r'stage=(\S+)', line)[1] for line in entries] == [
+        '插件开始', '入库完成', '移交框架回复', '框架回复结束',
+    ]
+    assert len({re.search(r'trace=(\S+)', line)[1] for line in entries}) == 1
+    assert 'message_id=fixture-message' in entries[0]
+    assert 'db_write_ms=' in entries[1] and 'report_id=123' in entries[1]
+    assert 'reply_ms=' in entries[-1]
+    assert all(text not in entry for entry in entries)
+
+
+def test_lineup_timing_records_history_and_direct_send(plugin_module, tmp_path, caplog):
+    obj = plugin(plugin_module, tmp_path)
+    obj._auto_record_groups.add('100')
+    obj.db.replace_teams = AsyncMock()
+    obj._read_latest_report = AsyncMock()
+    ev = event('/排表\nKC: 云玩家\nDYG: 萌新')
+    caplog.set_level(logging.INFO, logger='test_plugin')
+
+    assert asyncio.run(collect(obj.lineup_cmd(ev))) == []
+    entries = [entry for entry in caplog.messages if entry.startswith('[战报耗时]')]
+    assert [re.search(r'stage=(\S+)', line)[1] for line in entries] == ['插件开始', '开始直发', '直发返回']
+    assert 'group_history_ms=' in entries[1] and 'db_write_ms=' in entries[1]
+    assert 'direct_send_ms=' in entries[2]
+    ev.send.assert_awaited_once()
 
 
 @pytest.mark.parametrize('case', ['ordinary', 'heading_only', 'raid_chat', 'multiple', 'forward',
@@ -3342,7 +3385,7 @@ def test_platform_can_explicitly_enable_official_lineup_tool(official_waiting):
     obj._prepare_lineup = AsyncMock(return_value=([], SimpleNamespace(template='原格式战报', warnings=[])))
     obj._send_report_text = AsyncMock()
     assert asyncio.run(obj.lineup_tool(ev, 'a队:云玩家\nb队:萌新')) is None
-    obj._prepare_lineup.assert_awaited_once_with(ev, 'a队:云玩家\nb队:萌新')
+    obj._prepare_lineup.assert_awaited_once_with(ev, 'a队:云玩家\nb队:萌新', ANY)
     obj._send_report_text.assert_awaited_once_with(ev, '原格式战报')
 
 
