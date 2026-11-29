@@ -110,7 +110,8 @@ def test_friendly_audit_summary_and_details_stay_in_authorized_team_scope(site):
         dict(match_time='2026-11-01',team_a='a队',team_b='b队',winner='a队',match_count=4),
         dict(match_time='2026-11-01',team_a='b队',team_b='a队',winner='b队',match_count=3),
     ])
-    site.db.get_daily_friendly_reports=AsyncMock(return_value=dict(total=7,records=[sample.report()]))
+    updated = dict(sample.report(), match_time='2026-11-01')
+    site.db.get_daily_friendly_reports=AsyncMock(return_value=dict(total=7,records=[updated]))
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=site.app),base_url='https://test') as client:
             token=await team_login(site,client);headers={'Authorization':'Bearer '+token}
@@ -121,8 +122,10 @@ def test_friendly_audit_summary_and_details_stay_in_authorized_team_scope(site):
             assert data['total']==1 and data['records'][0]['wins']==4 and data['records'][0]['opponent_wins']==3
             site.db.get_daily_friendly_counts.assert_awaited_once_with('a队','2026-11-01','2026-11-30')
             detail=await client.get(base+'friendly-limits/reports',headers=headers,params={**params,'day':'2026-11-01','opponent':'b队'})
-            assert detail.status_code==200 and detail.json()['records'][0]['body']==sample.BODY
-            assert detail.json()['records'][0]['original_body']==sample.BODY
+            assert detail.status_code==200
+            row = detail.json()['records'][0]
+            assert row['body'] == sample.BODY.replace('2026.10.10', '2026-11-01')
+            assert 'original_body' not in row
             site.db.get_daily_friendly_reports.assert_awaited_once_with('a队','2026-11-01','b队',0,30)
             before=site.db.get_daily_friendly_counts.await_count
             assert (await client.get(base+'friendly-limits',headers=headers,params={**params,'team':'c队'})).status_code==403
@@ -133,6 +136,42 @@ def test_friendly_audit_summary_and_details_stay_in_authorized_team_scope(site):
             assert (await client.get('/api/plug/astrbot_plugin_battle_report/comparison/friendly-limits',headers=headers,params=params)).status_code==401
             site.roles['20000001']=[]
             assert (await client.get(base+'friendly-limits',headers=headers,params=params)).status_code==401
+        await site.close()
+    asyncio.run(run())
+
+
+def test_view_original_local_report_returns_exact_text_with_current_team_permission(site):
+    async def run():
+        read = site.db.get_webui_local_reports_by_ids
+        suffix = '/comparison/local-reports/'
+        team_path = '/battle-report/api' + suffix
+        master_path = '/api/plug/astrbot_plugin_battle_report' + suffix
+        params = {'team': 'a队'}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=site.app), base_url='https://test') as client:
+            assert (await client.get(team_path + '1/original', params=params)).status_code == 401
+            token = await team_login(site, client)
+            headers = {'Authorization': 'Bearer ' + token}
+            assert (await client.get(team_path + '1/original', params={'team': 'c队'}, headers=headers)).status_code == 403
+            assert (await client.get(team_path + '9223372036854775808/original', params=params, headers=headers)).status_code == 400
+            read.assert_not_awaited()
+
+            response = await client.get(team_path + '1/original', params=params, headers=headers)
+            assert response.status_code == 200 and response.json() == {'body': sample.BODY}
+            read.assert_awaited_once_with('a队', [1])
+            assert (await client.get(team_path + '2/original', params=params, headers=headers)).status_code == 400
+
+            master = {'Authorization': 'Bearer test-master'}
+            response = await client.get(master_path + '2/original', params={'team': 'c队'}, headers=master)
+            assert response.status_code == 200 and response.json()['body'].startswith('战队: c队 VS d队')
+
+            read.side_effect = None
+            read.return_value = [{'raw_text': ''}]
+            missing = await client.get(team_path + '1/original', params=params, headers=headers)
+            assert missing.status_code == 400 and '未存档' in missing.json()['message']
+            read.reset_mock()
+            site.roles['20000001'] = ['c队']
+            assert (await client.get(team_path + '1/original', params=params, headers=headers)).status_code == 403
+            read.assert_not_awaited()
         await site.close()
     asyncio.run(run())
 

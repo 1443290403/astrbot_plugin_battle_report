@@ -1,6 +1,6 @@
 # 战队对战战报插件 —— 需求文档（REQUIREMENTS.md）
 
-> 对应版本：`1.39.1`｜数据库 `SCHEMA_VERSION = 22`｜Web 战报发送状态筛选：2026-11-30
+> 对应版本：`1.39.2`｜数据库 `SCHEMA_VERSION = 22`｜Web 本地战报原文查看：2026-11-30
 > 代码基准：本目录（`battle-report/`）当前工作区
 
 ---
@@ -885,7 +885,7 @@ year = now.year - 1 if month > now.month else now.year
 | **F-46** | 本地战报 Tab／勾选发送到 QQ | get_webui_local_reports / QQReportDispatch | 移除顶部介绍标题区并直接呈现功能Tab；本地默认首Tab、全部/友谊/踢馆分页、列表全文/直接复制、全宽等高/稳定滚动条、查询战队胜负筛选及容器外侧分页/滚动页码直跳、混合跨页勾选；自定义QQ或目标队指定管理员、预览确认、OneBot私聊合并转发、逐包回执/停止/受限重试 | M-01、M-02、M-09、M-10 | 本地 SELECT；report_dispatches 原子JSON；不改变 export_sent |
 | **F-47** | 自动独立战报管理入口 | standalone_web / scripts/export_report_webui.py / webui_standalone | 现有后台端口自动挂载/battle-report/，冷启／热安装／停用清理；原账号及2FA、401不重放；可选静态导出／Nginx | M-09、F-44、F-45、F-46 | 不新增端口／配置／账号；只公开6个静态资源 |
 | **F-52** | 原生呼叫回调按钮及群映射 | QueueCallbackHooks / _queue_call_all_callback / mapped_group | type1不发送指令或@，可信SDK接入、按显式双端群映射、一次互动回应、目标账号及权限复核，与手动命令共享冷却和新面板隐藏 | M-10、F-39、F-42、F-43 | 新配置official_queue_call_all_routes；复用OneBot JSONv1与官方JSONv2，无SQL迁移 |
-| **F-51** | 每日友谊胜场检查和日期更正 | friendly_audit / get_daily_friendly_counts / get_daily_friendly_reports / move_daily_friendly_report / ComparisonWebUI | 默认北京时间本月，按日期与对手统计双方各最多 3 胜。明细展示提交原文，改期前检查目标日期双方预计胜场，保存时重新校验 | M-02、M-07、M-09、M-12、F-47、F-48 | 本地友谊 matches 比赛日期和指纹在同一事务更新 |
+| **F-51** | 每日友谊胜场检查和日期更正 | friendly_audit / get_daily_friendly_counts / get_daily_friendly_reports / move_daily_friendly_report / ComparisonWebUI | 默认北京时间本月，按日期与对手统计双方各最多 3 胜。明细展示更正后的正文，按需查看提交原文。改期前检查目标日期双方预计胜场，保存时重新校验 | M-02、M-07、M-09、M-12、F-47、F-48 | 本地友谊 matches 比赛日期和指纹在同一事务更新 |
 | **F-50** | 一周会话与HTTPS访问 | WebAccounts / StandaloneFrontend / setup_report_https | 战队7天摘要会话跨重启恢复／持久撤销、管理员原Cookie及登录类型恢复、公网TLS保护、仅IP证书／代理配置生成 | M-10、F-47、F-48 | 原子JSON会话摘要；可选主机证书与Nginx配置，无schema变更 |
 | **F-49** | WebUI队伍／队员管理 | WebManagement / ComparisonWebUI / get_webui_teams / get_webui_members / get_webui_players | 仅核心后台身份，战队／管理员及群概览、管理员成员候选／可移除标签／单QQ手动兜底、角色资料／QQ与已有参赛ID绑定管理、搜索分页及并发修改检查 | M-02、M-03、M-10、F-48 | 复用team_admins/users/player_ids及原身份锁；无schema迁移 |
 | **F-48** | 战队管理员密码／QQ登录码 | WebAccounts / StandaloneFrontend / ComparisonWebUI / report_web_login | 管理员授权自动建号／旧名单补齐、本人私聊获取独立初始密码及8位一次性码、当前QQ授权战队全服务端检查、私有会话不兼容核心JWT、撤权及发送分包复核 | M-01、M-02、M-09、M-10、F-47 | web_accounts.json 凭据哈希／初始密钥及7天会话摘要；码仅内存；原team_admins只读，无schema迁移 |
@@ -1661,7 +1661,9 @@ v1.33.2 短登录码：QQ私聊取码由brc_长令牌改为8位字母数字（�
 验证：43项账号／战队API／独立入口／静态导出检查及9项OneBot取码／自动配置入口检查通过，包含码格式和大小写、混合字符、碰撞／换码及失败保留、失效／单次／限流和跨队权限。真实浏览器配合AstrBot v4.27.3 SDK与独立入口，验证8位手输、大小写、单行输入框自动去掉换行后的整条取码回复提取、带有效期标题的回复、长密码／长令牌不误截取及390px布局。仅使用隔离样本，未向真实QQ发码或使用生产数据库。
 
 
-v1.39.0 日期更正。新增 `POST comparison/friendly-limits/reports/<match_id>/date`，由 `save` 区分预览和保存。校验当前战队授权、旧日期和有效友谊赛胜者。目标日按照现有主体战队、日期和对手汇总双向胜场，双方各不超过 3 胜才可保存。保存与提交、删除及主体回填共享数据库会话锁，在同一事务复查并更新日期和内容指纹。提交原文继续保存在 `raw_text`，明细提供该原文，标准导出使用更新后的日期。原战报 ID、对局及发送标记随记录保留。
+v1.39.2 查看本地战报原文。本地战报、友谊检查明细与改期、核对列表与对照、QQ 发送预览统一使用「查看原文」。点击时通过 `GET comparison/local-reports/<match_id>/original` 按当前授权战队及本地 ID 读取 `raw_text`，保留原始格式。友谊检查明细使用更正后的正文。云端和历史核对快照继续使用其原数据。原文弹窗以纯文本显示，关闭与切换身份时清除正文并丢弃迟到响应。
+
+v1.39.0 日期更正。新增 `POST comparison/friendly-limits/reports/<match_id>/date`，由 `save` 区分预览和保存。校验当前战队授权、旧日期和有效友谊赛胜者。目标日按照现有主体战队、日期和对手汇总双向胜场，双方各不超过 3 胜才可保存。保存与提交、删除及主体回填共享数据库会话锁，在同一事务复查并更新日期和内容指纹。提交原文继续保存在 `raw_text`，标准导出使用更新后的日期。原战报 ID、对局及发送标记随记录保留。
 
 v1.34.0 每日友谊检查：F-51，固定上限双方每天各3胜，不新增指令或配置。get_daily_friendly_counts按本地home_team／kind=friendly／match_time整月SQL预聚合，再由friendly_audit统一合并A/B颠倒和大小写，按日期／对手计算双方胜场及超出值；所有页共用全月汇总，胜者缺失／不符、非本队参赛或同队对阵不计并提示数量。默认只看超限，可看全部，3:3不超限。日期使用比赛DATE，独立本月默认以北京时间计算，不重置旧Tab月份。两个新GET使核心插件路由由22增至24，原四条独立挂载不变；汇总和详情都先按当前team_admins授权，详情参数化限定home_team／月份内day／对手／friendly／有效winner。原文仍走local_record和copyButton；检查无写库、不改指纹、历史胜者或积分，不将云端当本地统计。前端完整页先聚合后分页、两侧轨道复用；加载中保留旧节点但inert，失败明确未完成，关闭／切Tab／过期／切身份丢弃旧响应及清除正文。schema21不变。
 

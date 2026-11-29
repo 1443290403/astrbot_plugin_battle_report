@@ -432,6 +432,7 @@ class ComparisonWebUI:
                      ('jobs/<job_id>', self.get, ['GET']), ('jobs/<job_id>/cancel', self.cancel, ['POST']),
                      ('jobs/<job_id>/download', self.download, ['GET']),
                      ('local-reports', self.local_reports, ['GET']), ('cloud-reports', self.cloud_reports, ['GET']),
+                     ('local-reports/<match_id>/original', self.local_report_original, ['GET']),
                      ('local-reports/export-status', self.local_export_status, ['POST']),
                      ('friendly-limits', self.friendly_limits, ['GET']),
                      ('friendly-limits/reports', self.friendly_limit_reports, ['GET']),
@@ -582,6 +583,24 @@ class ComparisonWebUI:
                         offset=offset, limit=limit, query=asdict(query))
         return await self.respond(handle)
 
+    async def local_report_original(self, match_id):
+        async def handle(request):
+            self.require_db()
+            team = request.query.get('team', '').strip()
+            if not team or len(team) > 64 or any(ord(char) < 32 for char in team):
+                raise ComparisonError('请选择本地战队。')
+            if not re.fullmatch(r'[1-9][0-9]{0,18}', match_id) or int(match_id) >= 2**63:
+                raise ComparisonError('战报编号无效。')
+            await self.require_team(team)
+            reports = await self.plugin.db.get_webui_local_reports_by_ids(team, [int(match_id)])
+            if not reports:
+                raise ComparisonError('该战队找不到这份本地战报。')
+            original = reports[0].get('raw_text') or ''
+            if not original.strip():
+                raise ComparisonError('这份战报的提交原文未存档。')
+            return dict(body=original)
+        return await self.respond(handle)
+
     async def local_export_status(self):
         async def handle(request):
             self.require_db()
@@ -637,8 +656,7 @@ class ComparisonWebUI:
                     or any(ord(c) < 32 for c in opponent)):
                 raise ComparisonError('对手战队无效。')
             result = await self.plugin.db.get_daily_friendly_reports(query.team, day, opponent, offset, limit)
-            records = [dict(self.local_record(r), original_body=r['raw_text']) for r in result['records']]
-            return dict(total=result['total'], records=records,
+            return dict(total=result['total'], records=[self.local_record(r) for r in result['records']],
                         offset=offset, limit=limit, query=asdict(query), day=day, opponent=opponent)
         return await self.respond(handle)
 

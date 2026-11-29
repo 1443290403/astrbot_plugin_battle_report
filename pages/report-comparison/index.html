@@ -81,7 +81,7 @@
     <div class="form-footer"><button id="export-range-cancel" type="button" class="secondary">取消</button><button id="export-range-submit" type="submit">确认设置</button></div>
   </form>
 </dialog>
-<dialog id="detail"><div class="dialog-top"><div><p class="eyebrow">REPORT DETAIL</p><h2>战报原文对照</h2></div><button id="close-detail" class="secondary" aria-label="关闭原文对照">关闭 ×</button></div><p id="detail-note" class="hint"></p><div class="compare-columns"><section><h3>网站记录</h3><div id="site-detail"></div></section><section><h3>本地记录</h3><div id="local-detail"></div></section></div></dialog>
+<dialog id="detail"><div class="dialog-top"><div><p class="eyebrow">REPORT DETAIL</p><h2>战报对照</h2></div><button id="close-detail" class="secondary" aria-label="关闭战报对照">关闭 ×</button></div><p id="detail-note" class="hint"></p><div class="compare-columns"><section><h3>网站记录</h3><div id="site-detail"></div></section><section><h3>本地记录</h3><div id="local-detail"></div></section></div></dialog>
 <dialog id="dispatch-dialog"><div class="dialog-top"><div><p class="eyebrow">QQ REPORT DELIVERY</p><h2>批量发送到 QQ</h2></div><button id="dispatch-close" type="button" class="secondary">关闭 ×</button></div>
 <p class="hint">使用 SnowLuma／OneBot 私聊合并转发，每份战报一个节点。机器人需能私聊接收QQ。</p>
 <div id="dispatch-notice" class="notice" role="status" hidden></div>
@@ -94,11 +94,20 @@
   <form id="audit-date-form">
     <h2 id="audit-date-title">修改比赛日期</h2>
     <p id="audit-date-match"></p>
+    <div id="audit-date-original"></div>
     <label>新比赛日期<input id="audit-date-value" type="date" min="1000-01-01" max="9999-12-31" required></label>
     <p id="audit-date-result" class="notice" role="status" hidden></p>
     <div class="form-footer audit-date-actions"><button id="audit-date-cancel" type="button" class="secondary">取消</button><button id="audit-date-check" type="button" class="secondary">检查日期</button><button id="audit-date-save" type="submit" disabled>确认保存</button></div>
-    <details><summary id="audit-date-body-label">查看提交原文</summary><pre id="audit-date-body"></pre></details>
   </form>
+</dialog>
+<dialog id="original-report-dialog" aria-labelledby="original-report-title">
+  <div class="dialog-top">
+    <h2 id="original-report-title">提交原文</h2>
+    <button id="original-report-close" type="button" class="secondary" aria-label="关闭提交原文">关闭 ×</button>
+  </div>
+  <p id="original-report-status" class="hint" role="status"></p>
+  <pre id="original-report-body" hidden></pre>
+  <div id="original-report-copy" class="report-card-actions"></div>
 </dialog>
 <dialog id="accounts-dialog"><div class="dialog-top"><div><p class="eyebrow">TEAM ACCESS</p><h2>战队管理员密码账号</h2></div><button id="accounts-close" type="button" class="secondary">关闭 ×</button></div><p class="hint">设置战队管理员时自动创建账号，默认使用QQ号；已有管理员会自动补齐。本人私聊 /战报登录 获取初始密码。同步不重置已有密码；停用密码不影响QQ登录码。</p><p id="accounts-notice" class="notice" role="alert" hidden></p><button id="accounts-sync" type="button" class="secondary">同步管理员账号</button><div id="account-initial" hidden></div><form id="account-reset" hidden><h3 id="account-reset-title"></h3><label>新密码<input id="account-reset-password" type="password" minlength="8" maxlength="256" autocomplete="new-password" required></label><button type="submit">确认重置密码</button></form><div id="accounts-list"></div></dialog>
 <dialog id="management-admin-dialog"><form id="management-admin-form"><div class="dialog-top"><h2>设置战队管理员</h2><button type="button" class="secondary" data-close="management-admin-dialog">关闭 ×</button></div>

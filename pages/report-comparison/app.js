@@ -11,6 +11,7 @@ let pickingExportRange = false, exportRangeTarget = null;
 let auditOffset=0,auditData,auditSequence=0,auditLoading=false;
 let auditDetailTarget=null,auditDetailOffset=0,auditDetailSequence=0,auditDetailLoading=false;
 let auditDateTarget=null;
+let originalSequence=0;
 const selection = new Map();
 let dispatchId = '', dispatchTimer, dispatchSequence = 0, dispatchRunning = false;
 const dispatchLabels={prepared:'待确认',running:'发送中',completed:'全部发送成功',partial:'部分未完成',interrupted:'已中断'};
@@ -20,13 +21,13 @@ const rowNotes = {matched:'规范内容相同',missing_in_db:'本地未匹配',o
   out_of_range:'正文日期不在所选月份',other_team:'正文战队与搜索队名不符'};
 const formatTime = value => value ? new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).format(new Date(value)) : '';
 const node = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = String(text); if (cls) e.className = cls; return e; };
-function legacyCopy(text) {
+function legacyCopy(text, button) {
   const active = document.activeElement, selection = window.getSelection();
   const ranges = selection ? Array.from({length:selection.rangeCount},(_,i)=>selection.getRangeAt(i).cloneRange()) : [];
   const buffer = node('textarea'); buffer.value = text; buffer.readOnly = true; buffer.tabIndex = -1;
   buffer.className = 'copy-buffer'; buffer.setAttribute('aria-hidden','true');
   // A modal dialog traps focus; put the copy field inside the current top layer.
-  (document.querySelector('dialog[open]') || document.body).append(buffer);
+  (button.closest('dialog[open]') || document.body).append(buffer);
   try {
     buffer.focus({preventScroll:true}); buffer.select(); buffer.setSelectionRange(0,text.length);
     return typeof document.execCommand === 'function' && document.execCommand('copy');
@@ -42,7 +43,7 @@ function copyButton(text, subject='战报全文') {
   button.addEventListener('click',async()=>{
     try {
       // Keep the synchronous path in the original user click, including HTTP/sandbox.
-      if(!legacyCopy(text)) {
+      if(!legacyCopy(text, button)) {
         if(!navigator.clipboard?.writeText)throw new Error('clipboard unavailable');
         await navigator.clipboard.writeText(text);
       }
@@ -54,6 +55,50 @@ function copyButton(text, subject='战报全文') {
   });
   return button;
 }
+function originalButton(report, team = report.home_team) {
+  const button = node('button','查看原文','secondary');
+  button.type = 'button';
+  button.setAttribute('aria-label',`查看原文 #${report.id}`);
+  button.addEventListener('click',()=>showOriginalReport(report,team));
+  return button;
+}
+function closeOriginalReport() {
+  originalSequence++;
+  $('original-report-dialog').close();
+  $('original-report-title').textContent = '提交原文';
+  $('original-report-copy').replaceChildren();
+  $('original-report-status').textContent = '';
+  $('original-report-body').textContent = '';
+  $('original-report-body').hidden = true;
+}
+async function showOriginalReport(report,team) {
+  const version = ++originalSequence, dialog = $('original-report-dialog');
+  const status = $('original-report-status'), body = $('original-report-body');
+  $('original-report-title').textContent = `战报 #${report.id} 的提交原文`;
+  $('original-report-copy').replaceChildren();
+  status.textContent = '正在读取提交原文';
+  status.hidden = false;
+  body.textContent = '';
+  body.hidden = true;
+  dialog.showModal();
+  try {
+    const original = await bridge.apiGet(`comparison/local-reports/${report.id}/original`,{team});
+    if (version !== originalSequence || !dialog.open) return;
+    body.textContent = original.body;
+    body.hidden = false;
+    status.hidden = true;
+    const copy = copyButton(original.body,'原文');
+    copy.textContent = '复制原文';
+    $('original-report-copy').replaceChildren(copy);
+  } catch (error) {
+    if (version === originalSequence && dialog.open) status.textContent = error.message;
+  }
+}
+$('original-report-close').addEventListener('click',closeOriginalReport);
+$('original-report-dialog').addEventListener('cancel',event=>{
+  event.preventDefault();
+  closeOriginalReport();
+});
 function notice(text = '') { $('notice').textContent = text; $('notice').hidden = !text; }
 function setRunning(value) { running = value; $('start').disabled = !dbReady || (value && view === 'comparison'); $('cancel').hidden = !value; $('history').disabled = value; syncExportRange(); }
 function monthDates() {
@@ -137,7 +182,10 @@ function drawRows(data) {
       const td = node('td');
       if (row[side].length) td.append(...row[side].map(r => {
         const block = node('article',null,'inline-report'), top = node('div',null,'report-meta');
-        top.append(selectLabel({...r,source:side === 'site' ? 'cloud' : 'local',home_team:side === 'site' ? '' : data.job.query.team}),copyButton(r.body));
+        const actions = node('div',null,'report-card-actions');
+        actions.append(copyButton(r.body));
+        if (side === 'local') actions.append(originalButton(r,data.job.query.team));
+        top.append(selectLabel({...r,source:side === 'site' ? 'cloud' : 'local',home_team:side === 'site' ? '' : data.job.query.team}),actions);
         block.append(top,node('pre',r.body)); return block;
       }));
       else td.append(node('span','—','id-list'));
@@ -146,8 +194,8 @@ function drawRows(data) {
     }
     const note = node('td', row.note || rowNotes[category] || '请查看原文核对');
     tr.append(note);
-    const action = node('td'), button = node('button','查看原文','secondary');
-    button.addEventListener('click', () => detail(row)); action.append(button); tr.append(action);
+    const action = node('td'), button = node('button','查看对照','secondary');
+    button.addEventListener('click', () => detail(row,data.job.query.team)); action.append(button); tr.append(action);
     return tr;
   }));
   $('empty').hidden = data.records.length > 0;
@@ -265,15 +313,17 @@ $('prev').addEventListener('click', () => {offset = Math.max(0,offset - 30); ref
 $('next').addEventListener('click', () => {if (lastResult && offset + 30 < lastResult.total) {offset += 30; refresh();}});
 $('cancel').addEventListener('click', async () => {try {await bridge.apiPost(`comparison/jobs/${jobId}/cancel`,{}); await refresh();} catch(e) {notice(e.message);}});
 $('download').addEventListener('click', async () => {try {await bridge.download(`comparison/jobs/${jobId}/download`,{},`战报核对-${lastResult.job.query.team}-${lastResult.job.query.start.slice(0,7)}.json`);} catch(e) {notice(e.message);}});
-function detail(row) {
+function detail(row,team) {
   $('detail-note').textContent = row.note || $('category-note').textContent;
   for (const side of ['site','local']) {
     const target = $(side === 'site' ? 'site-detail' : 'local-detail');
     target.replaceChildren(...row[side].map(r => {
       const block = node('article',null,'report-block'), top = node('div',null,'report-meta');
       top.append(node('strong',`#${r.id} · 胜方 ${r.winner || '未知'}`));
-      const copy = copyButton(r.body);
-      top.append(copy); block.append(top);
+      const actions = node('div',null,'report-card-actions');
+      actions.append(copyButton(r.body));
+      if (side === 'local') actions.append(originalButton(r,team));
+      top.append(actions); block.append(top);
       if (r.publish_date || r.publisher) block.append(node('p', `${r.publish_date ? `发布于 ${r.publish_date} · ` : ''}${r.publisher || ''}`, 'hint'));
       if (r.errors?.length || r.warnings?.length) block.append(node('p',[...(r.errors || []),...(r.warnings || [])].join('；'),'hint warnings'));
       block.append(node('pre',r.body)); return block;
@@ -385,13 +435,10 @@ async function loadAuditReports(){
       const edit=node('button','修改日期','secondary');edit.type='button';
       edit.setAttribute('aria-label',`修改战报 #${report.id} 的日期`);
       edit.addEventListener('click',()=>openAuditDate(report,target));
-      const actions=node('div',null,'audit-date-card-actions');
-      actions.append(copyButton(report.original_body || report.body),edit);
+      const actions=node('div',null,'report-card-actions');
+      actions.append(copyButton(report.body),originalButton(report),edit);
       top.append(node('strong',`#${report.id} · 胜方 ${report.winner}`),actions);
-      const source=node('details');
-      source.open=true;
-      source.append(node('summary',report.original_body?'提交原文':'战报正文'),node('pre',report.original_body || report.body));
-      card.append(top,node('p',`${report.team_a} VS ${report.team_b} · ${report.match_time}`,'audit-detail-meta'),source);
+      card.append(top,node('p',`${report.team_a} VS ${report.team_b} · ${report.match_time}`,'audit-detail-meta'),node('pre',report.body));
       return card;
     }));
     $('audit-detail-notice').hidden=data.records.length>0;
@@ -431,9 +478,7 @@ function openAuditDate(report,detail){
   auditDateTarget={detail,id:report.id,oldDate:report.match_time,pending:false,approvedDate:''};
   $('audit-date-match').textContent=`#${report.id} · ${report.team_a} VS ${report.team_b} · ${report.match_time}`;
   $('audit-date-value').value=report.match_time;
-  $('audit-date-body').textContent=report.original_body || report.body;
-  $('audit-date-body-label').textContent=report.original_body ? '查看提交原文' : '查看战报正文';
-  $('audit-date-body-label').parentElement.open=false;
+  $('audit-date-original').replaceChildren(originalButton(report));
   auditDateStatus();
   syncAuditDateActions();
   $('audit-date-dialog').showModal();
@@ -441,7 +486,7 @@ function openAuditDate(report,detail){
 function closeAuditDate(){
   auditDateTarget=null;
   $('audit-date-dialog').close();
-  $('audit-date-match').textContent='';$('audit-date-body').textContent='';
+  $('audit-date-match').textContent='';$('audit-date-original').replaceChildren();
   $('audit-date-value').value='';
   auditDateStatus();
 }
@@ -488,6 +533,7 @@ $('audit-date-dialog').addEventListener('cancel',event=>{
 function activateView(next) {
   const management=['teams','members'].includes(next);
   if(management && pageRole!=='master')return;
+  if($('original-report-dialog').open)closeOriginalReport();
   view=next;managementSequence++;managementOffset=0;auditSequence++;auditLoading=false;
   pickingExportRange = false;
   syncExportRange();
@@ -557,14 +603,17 @@ async function loadLibrary() {
     $('library-records').replaceChildren(...data.records.map(r=>{
       const card=node('article',null,'library-report'), top=node('div',null,'report-meta');
       const identity=node('div',null,'report-identity');identity.append(selectLabel(r),node('strong',`${r.team_a || '待解析'} VS ${r.team_b || '待解析'}`));
-      top.append(identity,copyButton(r.body));
+      const actions = node('div',null,'report-card-actions');
+      actions.append(copyButton(r.body));
       if (r.source === 'local') {
+        actions.append(originalButton(r));
         const cutoff = node('button', '设为截止战报', 'secondary export-range-choice');
         cutoff.type = 'button';
         cutoff.setAttribute('aria-label', `设为截止战报 #${r.id}`);
         cutoff.addEventListener('click', () => chooseExportRange(r));
-        top.append(cutoff);
+        actions.append(cutoff);
       }
+      top.append(identity,actions);
       const kind=r.kind==='raid'?'踢馆':r.kind==='friendly'?'友谊':'待解析';
       const status=r.source==='local'?(r.export_sent?'已标记发送':'未标记发送'):'云端归档';
       const meta=node('div',null,'report-info');
@@ -739,9 +788,14 @@ function renderDispatch(plan,preview=false) {
   $('dispatch-prepare').disabled=!selection.size || dispatchRunning;
   const summary=node('p',`${dispatchLabels[plan.status] || '未知状态'} · 机器人 QQ ${plan.self_id} · ${plan.report_count}份战报 → ${plan.recipients.join('、')}`);
   if(preview){
-    const contents=node('details'), title=node('summary','查看本次将发送的原文');contents.append(title);
-    for(const report of plan.reports){const section=node('article',null,'report-block');section.append(node('strong',`${report.source==='cloud'?'云端':'本地'} #${report.id} · ${report.team_a} VS ${report.team_b}`),node('pre',report.body));contents.append(section);}
-    $('dispatch-preview').replaceChildren(summary,contents,node('p',plan.status==='prepared'?'请核对接收QQ和原文后点击“确认发送”。':'本批次保留的发送原文快照。','hint'));
+    const contents=node('details'), title=node('summary','查看本次将发送的战报');contents.append(title);
+    for(const report of plan.reports){
+      const section=node('article',null,'report-block'), top=node('div',null,'report-meta');
+      top.append(node('strong',`${report.source==='cloud'?'云端':'本地'} #${report.id} · ${report.team_a} VS ${report.team_b}`));
+      if(report.source==='local')top.append(originalButton(report));
+      section.append(top,node('pre',report.body));contents.append(section);
+    }
+    $('dispatch-preview').replaceChildren(summary,contents,node('p',plan.status==='prepared'?'请核对接收QQ和战报内容后点击“确认发送”。':'本批次保留的发送内容。','hint'));
   }else $('dispatch-preview').replaceChildren(summary);
   const results=plan.entries.map(e=>{const labels={pending:'等待发送',sending:'发送中',sent:'已确认成功',failed:'失败',unknown:'结果未确认',cancelled:'未发送'};return node('p',`QQ ${e.qq} · 第${e.start+1}–${e.start+e.count}份：${labels[e.status]}${e.error?' · '+e.error:''}`);});
   $('dispatch-results').replaceChildren(...results);
@@ -1038,6 +1092,7 @@ function clearManagement(){
 function clearSession(){
   credentialTransport=false;
   clearManagement();
+  closeOriginalReport();
   closeExportRange();
   closeAuditDate();
   clearTimeout(timer);clearTimeout(dispatchTimer);sequence++;librarySequence++;dispatchSequence++;
