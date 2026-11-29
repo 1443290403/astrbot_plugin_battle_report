@@ -177,7 +177,8 @@ function syncPageNumbers(state) {
   panel.setAttribute('aria-busy', String(!state.ready));
   if (!state.ready) {for (const button of panel.children) button.disabled=true; return;}
   panel.hidden = !state.pages;
-  const scope = state.comparison ? `${view}:${jobId}:${category}:${$('report-outcome').value}` : view==='audit'?`${view}:${JSON.stringify(state.data.query)}:${state.data.only_exceeded}`:`${view}:${JSON.stringify(state.data.query)}:${$('local-kind').value}:${$('report-outcome').value}`;
+  const sentScope = view === 'local' ? $('local-sent').value : '';
+  const scope = state.comparison ? `${view}:${jobId}:${category}:${$('report-outcome').value}` : view==='audit'?`${view}:${JSON.stringify(state.data.query)}:${state.data.only_exceeded}`:`${view}:${JSON.stringify(state.data.query)}:${$('local-kind').value}:${$('report-outcome').value}:${sentScope}`;
   if (panel.dataset.scope !== scope || panel.children.length !== state.pages) {
     panel.dataset.scope = scope; panel.dataset.current = ''; panel.scrollTop=0;
     const buttons=[];
@@ -523,7 +524,7 @@ function activateView(next) {
   $('query-description').textContent=view==='comparison'?'默认查询上个月的友谊战报':view==='local'?'包含本地上传的友谊和踢馆记录':'按网站ID独立保存，不计入本地战绩';
   $('query-hint').textContent=view==='comparison'?'完整拉取后保存云端副本，本地战报不变。':'跨页保留勾选，可批量私聊发送到QQ。';
   $('start').textContent=view==='comparison'?'开始核对 ↗':'刷新列表'; setRunning(running);
-  $('local-kind-label').hidden=view!=='local'; $('fetch-cloud').hidden=view!=='cloud';
+  $('local-kind-label').hidden=view!=='local'; $('local-sent-label').hidden=view!=='local'; $('fetch-cloud').hidden=view!=='cloud';
   $('library-title').textContent=view==='local'?'本地战报':'云端战报';
   $('library-description').textContent=view==='local'?'按本地比赛编号显示，不依赖是否抓取过网站。':'完整拉取后按云端ID保存一份；再次拉取刷新原记录。';
   if (view!=='comparison' && dbReady && $('team').value && $('month').value) loadLibrary();
@@ -548,7 +549,8 @@ async function loadLibrary() {
   try {
     const data=await bridge.apiGet(`comparison/${view==='local'?'local-reports':'cloud-reports'}`,{
       team:$('team').value.trim(),site_team:view==='cloud'?$('site-team').value.trim():'',month:$('month').value,
-      kind:$('local-kind').value,outcome:$('report-outcome').value,offset:libraryOffset,limit:30});
+      kind:$('local-kind').value,outcome:$('report-outcome').value,offset:libraryOffset,limit:30,
+      ...(selectedView==='local' ? {sent_status:$('local-sent').value} : {})});
     if (version!==librarySequence || selectedView!==view) return;
     libraryData=data;
     $('library-scope').textContent=`${data.query.team} · ${data.query.start} 至 ${data.query.end} · 共 ${data.total} 份`;
@@ -594,7 +596,11 @@ $('report-outcome').addEventListener('change',()=>{
   if(view==='comparison'){if(jobId)refresh();}
   else if(dbReady && $('team').value && $('month').value)loadLibrary();
 });
-$('local-kind').addEventListener('change',()=>{libraryOffset=0;loadLibrary();});
+for (const filter of ['local-kind','local-sent']) $(filter).addEventListener('change',()=>{
+  if (view!=='local' || !dbReady || !$('team').value.trim() || !$('month').value) return;
+  libraryOffset=0;
+  loadLibrary();
+});
 $('library-prev').addEventListener('click',()=>{libraryOffset=Math.max(0,libraryOffset-30);loadLibrary();});
 $('library-next').addEventListener('click',()=>{if(libraryData&&libraryOffset+30<libraryData.total){libraryOffset+=30;loadLibrary();}});
 $('library-select-all').addEventListener('change',()=>{for(const r of libraryData?.records||[]){if($('library-select-all').checked)selection.set(selectKey(r),r);else selection.delete(selectKey(r));}selectionChanged();});
@@ -660,6 +666,7 @@ $('export-range-form').addEventListener('submit', async event => {
     closeExportRange();
     const label = data.sent ? '已发送' : '未发送';
     const message = `${data.team} 的 #${data.cutoff_id} 及之前的战报已设为${label}，本次更新 ${data.changed} 份。`;
+    if (data.changed && $('local-sent').value !== 'all') libraryOffset = 0;
     const version = librarySequence + 1;
     await loadLibrary();
     if (version === librarySequence && view === 'local' && $('team').value.trim() === target.team) {
@@ -1041,6 +1048,7 @@ function clearSession(){
   for(const id of ['detail','dispatch-dialog','accounts-dialog','audit-detail'])if($(id).open)$(id).close();
   clearAccountSecrets();
   for(const id of ['team','site-team','audit-team'])$(id).value='';
+  $('local-sent').value='all';
   $('audit-empty').hidden=false;$('audit-empty').querySelector('h3').textContent='等待检查';$('audit-empty').querySelector('p').textContent='选择战队与月份后开始检查。';$('audit-pagination').hidden=true;$('audit-only').checked=true;$('audit-start').disabled=true;
   $('accounts-open').hidden=true;$('download').disabled=true;selectionChanged();setRunning(false);syncSidePaging();
 }

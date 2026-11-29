@@ -570,7 +570,14 @@ class ComparisonWebUI:
             if kind not in ('all', 'friendly', 'raid'):
                 raise ComparisonError('战报类型无效。')
             outcome = validate_outcome(request.query.get('outcome', 'all'))
-            result = await self.plugin.db.get_webui_local_reports(query.team, query.start, query.end, kind, offset, limit, outcome=outcome)
+            status = request.query.get('sent_status', 'all')
+            sent_statuses = {'all': None, 'sent': True, 'unsent': False}
+            if status not in sent_statuses:
+                raise ComparisonError('发送状态筛选无效。')
+            result = await self.plugin.db.get_webui_local_reports(
+                query.team, query.start, query.end, kind, offset, limit, outcome=outcome,
+                sent=sent_statuses[status],
+            )
             return dict(total=result['total'], records=[self.local_record(r) for r in result['records']],
                         offset=offset, limit=limit, query=asdict(query))
         return await self.respond(handle)

@@ -269,6 +269,29 @@ def test_scoped_login_all_api_boundaries_and_account_management_are_server_enfor
     asyncio.run(run())
 
 
+def test_local_report_sent_status_filter_is_validated_and_team_scoped(site):
+    async def run():
+        list_reports = site.db.get_webui_local_reports
+        path = '/battle-report/api/comparison/local-reports'
+        params = dict(team='a队', month='2026-10', kind='friendly', outcome='win', offset=30, limit=10)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=site.app), base_url='https://test') as client:
+            token = await team_login(site, client)
+            headers = {'Authorization': 'Bearer ' + token}
+            for status, sent in ((None, None), ('all', None), ('sent', True), ('unsent', False)):
+                query = params if status is None else {**params, 'sent_status': status}
+                response = await client.get(path, headers=headers, params=query)
+                assert response.status_code == 200
+                list_reports.assert_awaited_once_with(
+                    'a队', '2026-10-01', '2026-10-31', 'friendly', 30, 10, outcome='win', sent=sent,
+                )
+                list_reports.reset_mock()
+            assert (await client.get(path, headers=headers, params={**params, 'sent_status': 'invalid'})).status_code == 400
+            assert (await client.get(path, headers=headers, params={**params, 'team': 'c队', 'sent_status': 'sent'})).status_code == 403
+            list_reports.assert_not_awaited()
+        await site.close()
+    asyncio.run(run())
+
+
 def test_export_status_requires_current_team_authorization_or_dashboard_admin(site):
     async def run():
         team_path = '/battle-report/api/comparison/local-reports/export-status'

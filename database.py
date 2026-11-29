@@ -2265,7 +2265,8 @@ class Database:
         return reports
 
     async def get_webui_local_reports(self, home_team: str, start: str, end: str, kind: str,
-                                       offset: int, limit: int, *, outcome: str = 'all') -> dict:
+                                       offset: int, limit: int, *, outcome: str = 'all',
+                                       sent: bool | None = None) -> dict:
         """本地上传列表；先分页比赛ID，再读取所选页对局，避免按duel分页。"""
         where = 'home_team = %s AND match_time BETWEEN %s AND %s'
         params = [home_team, start, end]
@@ -2279,6 +2280,9 @@ class Database:
         if outcome != 'all':
             where += ' AND home_team IN (team_a, team_b) AND winner IN (team_a, team_b)'
             where += ' AND winner = home_team' if outcome == 'win' else ' AND winner <> home_team'
+        if sent is not None:
+            where += ' AND export_sent = %s'
+            params.append(int(sent))
         count = await self._query('SELECT COUNT(*) AS n FROM matches WHERE ' + where, tuple(params))
         ids = await self._query('SELECT id FROM matches WHERE ' + where + ' ORDER BY id DESC LIMIT %s OFFSET %s',
                                 tuple(params + [limit, offset]))

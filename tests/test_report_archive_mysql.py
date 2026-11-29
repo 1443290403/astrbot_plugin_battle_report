@@ -221,6 +221,17 @@ def test_webui_outcome_filters_sql_count_and_pages_for_local_and_cloud():
         assert (await db.get_webui_local_reports('a队','2026-10-01','2026-10-31','all',0,30,outcome='loss'))['total']==1
         assert (await db.get_webui_local_reports('a队','2026-10-01','2026-10-31','friendly',0,30,outcome='win'))['total']==1
         assert (await db.get_webui_local_reports('a队','2026-10-01','2026-10-31','raid',0,30,outcome='win'))['total']==1
+        await db.set_reports_export_sent_through('a队', wins[-1], True)
+        start, end = '2026-10-01', '2026-10-31'
+        for offset, match_id in enumerate(reversed(wins)):
+            page = await db.get_webui_local_reports('a队', start, end, 'all', offset, 1, outcome='win', sent=True)
+            assert page['total'] == 2
+            record, = page['records']
+            assert record['match_id'] == match_id and record['export_sent']
+        unsent = await db.get_webui_local_reports('a队', start, end, 'friendly', 0, 1, sent=False)
+        assert unsent['total'] == 2 and not unsent['records'][0]['export_sent']
+        assert (await db.get_webui_local_reports('a队', start, end, 'raid', 0, 1, sent=False))['total'] == 0
+        assert (await db.get_webui_local_reports('a队', start, end, 'all', 0, 1))['total'] == 6
         rows=[cloud(str(i)) for i in range(1,5)]
         rows[1].update(winner_site='B队',loser_site='A队')
         rows[2].update(winner_site='',loser_site='')

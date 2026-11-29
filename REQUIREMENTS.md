@@ -1,6 +1,6 @@
 # 战队对战战报插件 —— 需求文档（REQUIREMENTS.md）
 
-> 对应版本：`1.39.0`｜数据库 `SCHEMA_VERSION = 22`｜Web 友谊战报改期：2026-11-29
+> 对应版本：`1.39.1`｜数据库 `SCHEMA_VERSION = 22`｜Web 战报发送状态筛选：2026-11-30
 > 代码基准：本目录（`battle-report/`）当前工作区
 
 ---
@@ -1019,6 +1019,7 @@ year = now.year - 1 if month > now.month else now.year
 - 写入由 `set_reports_export_sent_through` 使用事务与 `SELECT ... FOR UPDATE` 核验截止记录存在且 home_team 属于本队，再 `UPDATE matches SET export_sent=%s WHERE home_team=%s AND id<=%s`。截止记录不属本队/已删除时不写；其他队和更大 ID 不变，不再限制 100 份。重复执行保持相同状态，更新行数为 0 仍成功；取消或写入异常回滚。重启保留状态，删除记录时随战报删除，无额外残留。
 - v1.38.3 网页「本地战报」提供「设置已发送范围」。`POST comparison/local-reports/export-status` 接收战队、截止 ID 字符串和布尔发送状态。AstrBot 后台管理员与当前负责该战队的战队管理员可保存。服务端复查权限，沿用 QQ 指令的事务及范围。确认框显示目标战队和跨月份、跨类型的范围，保存后报告实际更新份数并刷新当前列表。
 - v1.38.4 从当前页本地战报直接点选截止项，确认框显示所选战报的编号、对阵和比赛日期。加载、空结果及列表与战队或月份输入不符时禁用入口，换页、重新查询、切换标签页或登录身份时退出选择。
+- v1.39.1 本地战报列表的 `sent_status` 可选 `all`、`sent`、`unsent`，省略时显示全部。发送状态与类型、胜负、战队及月份共用计数和页码查询的筛选条件。切换状态时回到第一页，跨页勾选保留。
 - 默认导出仅友谊，显式踢馆仅踢馆；类型内分别生成同状态的包/文件，组内保留原顺序，每包仍最多 100 节点；节点名称追加状态/ID，正文不变。CSV 末尾增加「发送状态」，JSON 返回 export_sent；没有记录的状态不生成空包。
 - `sent` 条件统一在 `filter_report_outcome`，转发/文件共用。趋势复用参数时 `allow_kind=False, allow_status=False`，不吞掉同名玩家；本月默认和其他时间/胜负/类型口径不变。
 
