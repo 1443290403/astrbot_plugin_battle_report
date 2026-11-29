@@ -28,7 +28,7 @@ def daily_friendly_limits(rows, team, *, only_exceeded=True, offset=0, limit=30)
         group = groups.setdefault(key, dict(date=day, team=team, opponent=opponent,
                                            wins=0, opponent_wins=0))
         group['wins' if home_won else 'opponent_wins'] += count
-    records = sorted(groups.values(), key=lambda r: (r['date'], r['opponent'].upper()), reverse=True)
+    records = sorted(groups.values(), key=lambda r: (r['date'], r['opponent'].upper()))
     for row in records:
         row.update(excess_wins=max(0, row['wins'] - DAILY_WIN_LIMIT),
                    opponent_excess_wins=max(0, row['opponent_wins'] - DAILY_WIN_LIMIT),

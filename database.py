@@ -2283,11 +2283,17 @@ class Database:
         if sent is not None:
             where += ' AND export_sent = %s'
             params.append(int(sent))
-        count = await self._query('SELECT COUNT(*) AS n FROM matches WHERE ' + where, tuple(params))
-        ids = await self._query('SELECT id FROM matches WHERE ' + where + ' ORDER BY id DESC LIMIT %s OFFSET %s',
-                                tuple(params + [limit, offset]))
-        reports = await self.get_webui_local_reports_by_ids(home_team, [int(r['id']) for r in ids])
-        return dict(total=int(count[0]['n']), records=sorted(reports, key=lambda r: r['match_id'], reverse=True))
+        return await self._webui_local_report_page(home_team, where, tuple(params), offset, limit)
+
+    async def _webui_local_report_page(self, home_team: str, where: str, params: tuple,
+                                       offset: int, limit: int) -> dict:
+        count = await self._query('SELECT COUNT(*) AS n FROM matches WHERE ' + where, params)
+        rows = await self._query('SELECT id FROM matches WHERE ' + where + ' ORDER BY match_time, id LIMIT %s OFFSET %s',
+                                 params + (limit, offset))
+        ids = [int(row['id']) for row in rows]
+        reports = await self.get_webui_local_reports_by_ids(home_team, ids)
+        by_id = {report['match_id']: report for report in reports}
+        return dict(total=int(count[0]['n']), records=[by_id[match_id] for match_id in ids if match_id in by_id])
 
     async def get_daily_friendly_counts(self, home_team: str, start: str, end: str) -> list[dict]:
         """Count whole matches across groups; return monthly counts without paging."""
@@ -2302,11 +2308,7 @@ class Database:
                     AND (({a} = %s AND {b} = %s) OR ({b} = %s AND {a} = %s))"""
         home_key, opponent_key = home_team.strip().upper(), opponent.strip().upper()
         params = (home_team, day, home_key, opponent_key, home_key, opponent_key)
-        count = await self._query('SELECT COUNT(*) AS n FROM matches WHERE ' + where, params)
-        ids = await self._query('SELECT id FROM matches WHERE ' + where + ' ORDER BY id DESC LIMIT %s OFFSET %s',
-                                params + (limit, offset))
-        reports = await self.get_webui_local_reports_by_ids(home_team, [int(r['id']) for r in ids])
-        return dict(total=int(count[0]['n']), records=sorted(reports, key=lambda r: r['match_id'], reverse=True))
+        return await self._webui_local_report_page(home_team, where, params, offset, limit)
 
     async def move_daily_friendly_report(self, home_team: str, match_id: int, old_date: date,
                                          new_date: date, *, save: bool) -> dict:
@@ -2420,7 +2422,8 @@ class Database:
         return dict(total=len(rows), inserted=inserted, refreshed=refreshed)
 
     async def get_cloud_reports(self, start: str, end: str, team: str, offset: int, limit: int, *, outcome: str = 'all') -> dict:
-        where = 'COALESCE(match_time, publish_date) BETWEEN %s AND %s'
+        effective_date = 'COALESCE(match_time, publish_date)'
+        where = effective_date + ' BETWEEN %s AND %s'
         params = [start, end]
         if team:
             where += ' AND (team_a=%s OR team_b=%s OR winner_site=%s OR loser_site=%s OR query_team=%s)'
@@ -2433,7 +2436,7 @@ class Database:
             params.append(team)
         count = await self._query('SELECT COUNT(*) AS n FROM cloud_battle_reports WHERE ' + where, tuple(params))
         rows = await self._query('SELECT * FROM cloud_battle_reports WHERE ' + where
-                                 + ' ORDER BY cloud_id DESC LIMIT %s OFFSET %s', tuple(params + [limit, offset]))
+                                 + f' ORDER BY {effective_date}, cloud_id LIMIT %s OFFSET %s', tuple(params + [limit, offset]))
         return dict(total=int(count[0]['n']), records=rows)
 
     async def get_cloud_reports_by_ids(self, ids: list[int]) -> list[dict]:

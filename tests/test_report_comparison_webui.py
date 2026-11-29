@@ -383,7 +383,10 @@ def test_invalid_outcome_is_rejected(value):
 def test_comparison_outcome_filters_before_paging_preserves_pairs_and_does_not_recrawl(tmp_path):
     async def scenario():
         site=dict(record(),winner_site='B队',loser_site='A队')
-        reports=[report(1)]+[report(i,BODY.replace('云玩家',f'示例玩家{i}')) for i in (2,3,4)]
+        reports=[report(1)]+[
+            report(i,BODY.replace('云玩家',f'示例玩家{i}').replace('2026.10.10',f'2026.10.{day}'))
+            for i,day in [(2,'10'),(3,'20'),(4,'01')]
+        ]
         reports[1]['winner']='B队'
         client=SimpleNamespace(crawl=AsyncMock(return_value=[site]))
         jobs=ComparisonJobs(tmp_path,AsyncMock(return_value=reports),client=client)
@@ -392,7 +395,8 @@ def test_comparison_outcome_filters_before_paging_preserves_pairs_and_does_not_r
         second=await jobs.get(job['id'],'only_in_db',1,1,outcome='win')
         assert first['total']==second['total']==2
         assert len(first['records'])==len(second['records'])==1
-        assert first['records'][0]['local'][0]['id']!=second['records'][0]['local'][0]['id']
+        assert first['records'][0]['local'][0]['id']=='4'
+        assert second['records'][0]['local'][0]['id']=='3'
         for outcome in ('win','loss'):
             paired=await jobs.get(job['id'],'winner_mismatch',outcome=outcome)
             assert paired['total']==1

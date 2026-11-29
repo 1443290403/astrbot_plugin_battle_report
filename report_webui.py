@@ -227,9 +227,15 @@ class ComparisonJobs:
                     outcome_matches(record, job['query']['site_team'] if side == 'site' else job['query']['team'],
                                     outcome, site=side == 'site')
                     for side in ('site', 'local') for record in row[side])]
+
+            def match_date(row):
+                reports = row['site'] or row['local']
+                day = (reports[0].get('match_time') or '') if reports else ''
+                return not day, day
+
             output.update(meta=result['meta'], notes=result['notes'], outcome=outcome,
                           total=selected['count'] if outcome == 'all' else len(records),
-                          records=records[offset:offset + limit])
+                          records=sorted(records, key=match_date)[offset:offset + limit])
         return output
 
 

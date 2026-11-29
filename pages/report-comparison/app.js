@@ -572,7 +572,7 @@ function activateView(next) {
   $('start').textContent=view==='comparison'?'开始核对 ↗':'刷新列表'; setRunning(running);
   $('local-kind-label').hidden=view!=='local'; $('local-sent-label').hidden=view!=='local'; $('fetch-cloud').hidden=view!=='cloud';
   $('library-title').textContent=view==='local'?'本地战报':'云端战报';
-  $('library-description').textContent=view==='local'?'按本地比赛编号显示，不依赖是否抓取过网站。':'完整拉取后按云端ID保存一份；再次拉取刷新原记录。';
+  $('library-description').textContent=view==='local'?'按比赛日期从早到晚显示。':'完整拉取后按云端ID保存一份；再次拉取刷新原记录。';
   if (view!=='comparison' && dbReady && $('team').value && $('month').value) loadLibrary();
   else if (view==='comparison' && jobId && !lastResult) refresh();
   syncSidePaging();

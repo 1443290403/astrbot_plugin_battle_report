@@ -63,6 +63,7 @@ def test_daily_friendly_limits_count_whole_matches_across_groups_and_scope_month
                      ('2026-11-01','a队','b队','A队','a队','raid',False),
                      ('2026-10-31','a队','b队','A队','a队','friendly',False),
                      ('2026-12-01','a队','b队','A队','a队','friendly',False)]
+        ids = []
         for i,(day,a,b,winner,home,kind,reverse) in enumerate(fixtures):
             if reverse:a,b=b,a
             score='2:0' if winner.upper()==a.upper() else '0:2'
@@ -70,6 +71,7 @@ def test_daily_friendly_limits_count_whole_matches_across_groups_and_scope_month
             body=f'战队: {a} VS {header_b}\n时间: {day.replace("-", ".")}\n规则: 2/3【KOF】\n地点: 123456789\n------第一轮------\n玩家{i}  {score}  萌新{i}\n遗老{i}  {score}  对手{i}'
             parsed=parse_battle_report(body).report;parsed.group_id=f'group-{i%2}'
             mid=await db.insert_report(parsed,winner,home,body)
+            ids.append(mid)
             if a==b:await db._execute('UPDATE matches SET team_b=%s WHERE id=%s',(b,mid))
             if kind=='raid':await db._execute('UPDATE matches SET kind=%s WHERE id=%s',(kind,mid))
         await db.archive_cloud_reports([cloud()],'a队','https://rep.ygobbs2.com/')
@@ -78,16 +80,17 @@ def test_daily_friendly_limits_count_whole_matches_across_groups_and_scope_month
         data=daily_friendly_limits(counts,'a队',limit=1)
         assert data['summary']==dict(reports=17,skipped_reports=4,days=3,pair_days=3,
                                      exceeded_days=2,exceeded_pairs=2,excess_wins=2)
-        assert data['total']==2 and data['records'][0]['date']=='2026-11-30'
+        assert data['total']==2 and data['records'][0]['date']=='2026-11-01'
         second=daily_friendly_limits(counts,'a队',offset=1,limit=1)
-        assert second['summary']==data['summary'] and second['records'][0]['wins']==4
-        assert second['records'][0]['opponent_wins']==3
+        assert second['summary']==data['summary'] and second['records'][0]['date']=='2026-11-30'
+        assert data['records'][0]['opponent_wins']==3
         assert daily_friendly_limits(counts,'a队',only_exceeded=False)['total']==3
         details=await db.get_daily_friendly_reports('a队','2026-11-01','b队',0,2)
         assert details['total']==7 and len(details['records'])==2
         assert all(len(r['duels'])==2 for r in details['records'])
         next_page=await db.get_daily_friendly_reports('a队','2026-11-01','B队',2,2)
-        assert not {r['match_id'] for r in details['records']} & {r['match_id'] for r in next_page['records']}
+        assert [r['match_id'] for r in details['records']] == ids[:2]
+        assert [r['match_id'] for r in next_page['records']] == ids[2:4]
         assert (await db.get_daily_friendly_reports('a队','2026-11-01','c队',0,30))['total']==0
         assert not await db.get_daily_friendly_counts('c队','2026-11-01','2026-11-30')
         assert await db._query('SELECT * FROM matches ORDER BY id')==before
@@ -187,16 +190,22 @@ def test_concurrent_same_cloud_id_has_single_row():
 def test_local_pagination_and_team_scoped_id_lookup():
     async def check(db):
         ids=[]
-        for name,home in [('云玩家','a队'),('遗老','a队'),('复读机','b队')]:
-            body=BODY.replace('云玩家',name)
+        for name,home,day in [
+            ('云玩家','a队','20'), ('遗老','a队','01'), ('复读机','b队','02'),
+            ('示例甲','a队','10'), ('示例乙','a队','01'),
+        ]:
+            body=BODY.replace('云玩家',name).replace('2026.10.10',f'2026.10.{day}')
             parsed=parse_battle_report(body).report;parsed.group_id='test-group';parsed.submitted_name='示例上传者';parsed.created_at=1
             ids.append(await db.insert_report(parsed,'A队',home,body))
-        result=await db.get_webui_local_reports('a队','2026-10-01','2026-10-31','all',0,1)
-        assert result['total']==2 and len(result['records'])==1 and result['records'][0]['match_id']==ids[1]
-        assert result['records'][0]['created_at']==1
+        first=await db.get_webui_local_reports('a队','2026-10-01','2026-10-31','all',0,2)
+        second=await db.get_webui_local_reports('a队','2026-10-01','2026-10-31','all',2,2)
+        assert first['total']==second['total']==4
+        assert [r['match_id'] for r in first['records']]==[ids[1],ids[4]]
+        assert [r['match_id'] for r in second['records']]==[ids[3],ids[0]]
+        assert first['records'][0]['created_at']==1
         assert not await db.get_webui_local_reports_by_ids('a队',[ids[2]])
         await db.archive_cloud_reports([cloud()],'a队','https://rep.ygobbs2.com/')
-        assert (await db.get_webui_local_reports('a队','2026-10-01','2026-10-31','all',0,30))['total']==2
+        assert (await db.get_webui_local_reports('a队','2026-10-01','2026-10-31','all',0,30))['total']==4
         assert (await db.get_cloud_reports('2026-10-01','2026-10-31','a队',0,30))['total']==1
     run_db(check)
 
@@ -223,7 +232,7 @@ def test_webui_outcome_filters_sql_count_and_pages_for_local_and_cloud():
         assert (await db.get_webui_local_reports('a队','2026-10-01','2026-10-31','raid',0,30,outcome='win'))['total']==1
         await db.set_reports_export_sent_through('a队', wins[-1], True)
         start, end = '2026-10-01', '2026-10-31'
-        for offset, match_id in enumerate(reversed(wins)):
+        for offset, match_id in enumerate(wins):
             page = await db.get_webui_local_reports('a队', start, end, 'all', offset, 1, outcome='win', sent=True)
             assert page['total'] == 2
             record, = page['records']
@@ -232,12 +241,17 @@ def test_webui_outcome_filters_sql_count_and_pages_for_local_and_cloud():
         assert unsent['total'] == 2 and not unsent['records'][0]['export_sent']
         assert (await db.get_webui_local_reports('a队', start, end, 'raid', 0, 1, sent=False))['total'] == 0
         assert (await db.get_webui_local_reports('a队', start, end, 'all', 0, 1))['total'] == 6
-        rows=[cloud(str(i)) for i in range(1,5)]
+        rows=[cloud(str(i),BODY.replace('2026.10.10',f'2026.10.{day}'))
+              for i,day in enumerate(('20','01','25','01'),1)]
         rows[1].update(winner_site='B队',loser_site='A队')
-        rows[2].update(winner_site='',loser_site='')
+        rows[2].update(winner_site='',loser_site='',match_time=None,publish_date='2026-10-12')
         rows[3].update(winner_site='C队',loser_site='D队')
         await db.archive_cloud_reports(rows,'a队','https://rep.ygobbs2.com/')
         assert (await db.get_cloud_reports('2026-10-01','2026-10-31','a队',0,30))['total']==4
+        cloud_first=await db.get_cloud_reports('2026-10-01','2026-10-31','a队',0,2)
+        cloud_second=await db.get_cloud_reports('2026-10-01','2026-10-31','a队',2,2)
+        assert [r['cloud_id'] for r in cloud_first['records']]==[2,4]
+        assert [r['cloud_id'] for r in cloud_second['records']]==[3,1]
         assert (await db.get_cloud_reports('2026-10-01','2026-10-31','a队',0,30,outcome='win'))['total']==1
         assert (await db.get_cloud_reports('2026-10-01','2026-10-31','a队',0,30,outcome='loss'))['total']==1
     run_db(check)

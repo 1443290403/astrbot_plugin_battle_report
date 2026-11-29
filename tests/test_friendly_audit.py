@@ -46,7 +46,8 @@ def test_pagination_follows_full_month_aggregation_and_keeps_entire_summary():
     assert len(first['records']) == 30 and len(second['records']) == 1
     assert first['summary'] == second['summary']
     assert first['summary']['reports'] == 127 and first['summary']['excess_wins'] == 32
-    assert first['records'][0]['date'] == '2026-11-30'
+    assert first['records'][0]['date'] == '2026-11-01'
+    assert second['records'][0]['date'] == '2026-11-30'
     assert daily_friendly_limits(rows, 'a队', only_exceeded=False)['total'] == 32
 
 
