@@ -7,7 +7,7 @@ let adminTarget=null,memberTarget=null,playerTarget=null,playerOffset=0,playerSe
 const adminSelected=new Map();
 let adminMemberSequence=0,adminMemberOffset=0,adminMemberTotal=0,adminMemberTimer,adminExpectedKnown=false,adminTeam='',adminReady=false,adminSaving=false;
 let view = 'local', libraryOffset = 0, libraryData, librarySequence = 0;
-let exportRangeTarget = null;
+let pickingExportRange = false, exportRangeTarget = null;
 let auditOffset=0,auditData,auditSequence=0,auditLoading=false;
 let auditDetailTarget=null,auditDetailOffset=0,auditDetailSequence=0,auditDetailLoading=false;
 const selection = new Map();
@@ -400,6 +400,8 @@ function activateView(next) {
   const management=['teams','members'].includes(next);
   if(management && pageRole!=='master')return;
   view=next;managementSequence++;managementOffset=0;auditSequence++;auditLoading=false;
+  pickingExportRange = false;
+  syncExportRange();
   if($('audit-detail').open)$('audit-detail').close();
   $('management-view').hidden=!management;
   document.querySelector('.query-card').hidden=management || view==='audit';
@@ -446,6 +448,8 @@ async function loadLibrary() {
   if (!['local','cloud'].includes(view)) return;
   const selectedView=view, version=++librarySequence;
   $('start').disabled=true; notice();libraryData=null;
+  pickingExportRange = false;
+  syncExportRange();
   // Keep the previous cards until the new page arrives; clearing them here collapses
   // the document and makes both scrollY and the sticky right rail jump during I/O.
   $('library-records').inert=true;$('library-records').setAttribute('aria-busy','true');
@@ -464,6 +468,13 @@ async function loadLibrary() {
       const card=node('article',null,'library-report'), top=node('div',null,'report-meta');
       const identity=node('div',null,'report-identity');identity.append(selectLabel(r),node('strong',`${r.team_a || '待解析'} VS ${r.team_b || '待解析'}`));
       top.append(identity,copyButton(r.body));
+      if (r.source === 'local') {
+        const cutoff = node('button', '设为截止战报', 'secondary export-range-choice');
+        cutoff.type = 'button';
+        cutoff.setAttribute('aria-label', `设为截止战报 #${r.id}`);
+        cutoff.addEventListener('click', () => chooseExportRange(r));
+        top.append(cutoff);
+      }
       const kind=r.kind==='raid'?'踢馆':r.kind==='friendly'?'友谊':'待解析';
       const status=r.source==='local'?(r.export_sent?'已标记发送':'未标记发送'):'云端归档';
       const meta=node('div',null,'report-info');
@@ -504,10 +515,16 @@ $('fetch-cloud').addEventListener('click',()=>{activateView('comparison');$('que
 function syncExportRange() {
   const button = $('export-range-open');
   button.hidden = view !== 'local' || !['master','team'].includes(pageRole);
-  button.disabled = !dbReady || !$('team').value.trim();
+  button.disabled = !dbReady || !libraryData?.records.some(report => report.source === 'local') ||
+    libraryData.query.team !== $('team').value.trim() ||
+    libraryData.query.start.slice(0,7) !== $('month').value;
+  if (button.hidden || button.disabled) pickingExportRange = false;
+  button.textContent = pickingExportRange ? '取消选择' : '设置已发送范围';
+  $('export-range-pick-hint').hidden = !pickingExportRange;
+  $('library-records').classList.toggle('picking-export-range', pickingExportRange);
 }
 function lockExportRange(saving) {
-  for (const field of ['id','status','cancel','submit']) $('export-range-' + field).disabled = saving;
+  for (const field of ['status','cancel','submit']) $('export-range-' + field).disabled = saving;
   $('export-range-submit').textContent = saving ? '正在保存' : '确认设置';
 }
 function closeExportRange() {
@@ -515,17 +532,24 @@ function closeExportRange() {
   $('export-range-dialog').close();
   $('export-range-form').reset();
   $('export-range-team').textContent = '';
+  $('export-range-cutoff').textContent = '';
   $('export-range-error').textContent = '';
   $('export-range-error').hidden = true;
 }
-$('team').addEventListener('input', syncExportRange);
+for (const field of ['team','month']) $(field).addEventListener('input', syncExportRange);
 $('export-range-open').addEventListener('click', () => {
   if ($('export-range-open').hidden || $('export-range-open').disabled) return;
-  exportRangeTarget = {team:$('team').value.trim(), saving:false};
+  pickingExportRange = !pickingExportRange;
+  syncExportRange();
+});
+function chooseExportRange(report) {
+  if (!pickingExportRange || !libraryData?.records.includes(report)) return;
+  exportRangeTarget = {team:libraryData.query.team, id:report.id, saving:false};
   $('export-range-team').textContent = `战队 ${exportRangeTarget.team}`;
+  $('export-range-cutoff').textContent = `截止战报 #${report.id} · ${report.team_a} VS ${report.team_b} · ${report.match_time}`;
   lockExportRange(false);
   $('export-range-dialog').showModal();
-});
+}
 $('export-range-cancel').addEventListener('click', closeExportRange);
 $('export-range-dialog').addEventListener('cancel', event => {
   event.preventDefault();
@@ -535,7 +559,6 @@ $('export-range-form').addEventListener('submit', async event => {
   event.preventDefault();
   const target = exportRangeTarget;
   if (!target || target.saving) return;
-  const cutoff = $('export-range-id').value;
   const sent = $('export-range-status').value === 'sent';
   const errorBox = $('export-range-error');
   errorBox.hidden = true;
@@ -543,16 +566,12 @@ $('export-range-form').addEventListener('submit', async event => {
   lockExportRange(true);
   try {
     const data = await bridge.apiPost('comparison/local-reports/export-status', {
-      team:target.team, cutoff_id:cutoff, sent,
+      team:target.team, cutoff_id:target.id, sent,
     });
     if (target !== exportRangeTarget) return;
     closeExportRange();
     const label = data.sent ? '已发送' : '未发送';
     const message = `${data.team} 的 #${data.cutoff_id} 及之前的战报已设为${label}，本次更新 ${data.changed} 份。`;
-    if (!$('month').value) {
-      notice(message);
-      return;
-    }
     const version = librarySequence + 1;
     await loadLibrary();
     if (version === librarySequence && view === 'local' && $('team').value.trim() === target.team) {

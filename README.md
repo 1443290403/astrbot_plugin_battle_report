@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.38.3-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.38.4-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -205,7 +205,7 @@
 - **默认只导出友谊战报，未发送与已发送分别打包**；CSV/JSON 也分别生成文件。节点名称显示状态及战报 ID，战报正文保持原格式。
 - `/导出 未发送`、`/导出 已发送` — 单独查看对应状态，可与踢馆、胜负、玩家、月份及文件格式组合。
 - 管理员用 `/标记已发送 123`，将**本战队 ID ≤ 123 的所有战报**标记为已发送；`/标记未发送 123` 将同一范围改回未发送。每次只需提供一个截止战报 ID，无需逐条操作。范围包含友谊和踢馆，不限月份或份数；截止战报必须存在且属于本队，较新战报及其他战队不受影响。
-- Web 端可在「本地战报」选队后点击「设置已发送范围」，填写截止战报 ID，选择「已发送」或「未发送」再确认。战队管理员可操作当前负责的战队，AstrBot 后台管理员可操作任意已有战队。
+- Web 端可在「本地战报」点击「设置已发送范围」，在当前列表中点击一份战报的「设为截止战报」，选择「已发送」或「未发送」再确认。战队管理员可操作当前负责的战队，AstrBot 后台管理员可操作任意已有战队。
 - 状态按战队保存，同队各群共用，重启后保留。新战报和升级前的历史战报均为未发送；导出本身不自动标记，不影响战绩统计。
 - 可组合：`踢馆`、玩家名、`胜场|负场|全部`、`X月|最近N天`、`csv|json`
 - 未指定类型时只包含友谊战报；`/导出 踢馆` 只包含踢馆战报，`全部` 表示不限制胜负，不会混合两类战报。无玩家名时按本队整场胜负筛选，包含进攻与守馆；指定玩家则按其个人对局胜负。玩家 ID 恰为“踢馆”时写 `/导出 "踢馆"`。
@@ -500,7 +500,7 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[下载 v1.38.3 安装包](https://github.com/1443290403/astrbot_plugin_battle_report/raw/refs/heads/install-packages/astrbot_plugin_battle_report-1.38.3.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[下载 v1.38.4 安装包](https://github.com/1443290403/astrbot_plugin_battle_report/raw/refs/heads/install-packages/astrbot_plugin_battle_report-1.38.4.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
@@ -546,6 +546,10 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.38.4
+
+- Web「设置已发送范围」可从当前本地战报列表点选截止战报，确认时显示该战报的编号、对阵和比赛日期。
 
 ### v1.38.3
 
