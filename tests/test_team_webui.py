@@ -65,6 +65,7 @@ def site(tmp_path,monkeypatch):
     db=SimpleNamespace(get_team_admin_qqs=AsyncMock(side_effect=lambda:list(roles)),get_admin_teams=AsyncMock(side_effect=lambda qq:list(roles.get(qq,[]))),get_all_teams=AsyncMock(return_value=['a队','c队']),
         get_dispatch_admin_teams=AsyncMock(return_value=['a队','c队']),get_team_admins=AsyncMock(return_value=['20000001','20000002']),
         get_webui_local_reports=AsyncMock(side_effect=local_list),get_webui_local_reports_by_ids=AsyncMock(side_effect=local_ids),
+        set_reports_export_sent_through=AsyncMock(return_value=1),
         get_cloud_reports=AsyncMock(side_effect=cloud_list),get_cloud_reports_by_ids=AsyncMock(side_effect=lambda ids:[copy.deepcopy(r) for rid,r in clouds.items() if rid in ids]),
         archive_cloud_reports=AsyncMock(return_value=dict(inserted=0,refreshed=1)),get_comparison_reports=AsyncMock(return_value=[sample.report()]))
     calls=[]
@@ -226,6 +227,59 @@ def test_scoped_login_all_api_boundaries_and_account_management_are_server_enfor
             assert (await client.get(base+'options',headers=headers)).status_code==401
             site.roles['20000001']=['a队']
             assert (await client.get(base+'options',headers=headers)).status_code==401
+        await site.close()
+    asyncio.run(run())
+
+
+def test_export_status_requires_current_team_authorization_or_dashboard_admin(site):
+    async def run():
+        team_path = '/battle-report/api/comparison/local-reports/export-status'
+        master_path = '/api/plug/astrbot_plugin_battle_report/comparison/local-reports/export-status'
+        payload = dict(team='a队', cutoff_id='9007199254740993', sent=True)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=site.app), base_url='https://test') as client:
+            assert (await client.post(team_path, json=payload)).status_code == 401
+            token = await team_login(site, client)
+            headers = {'Authorization': 'Bearer ' + token}
+            response = await client.post(team_path, headers=headers, json=payload)
+            assert response.status_code == 200
+            assert response.json() == {**payload, 'changed': 1}
+            write = site.db.set_reports_export_sent_through
+            write.assert_awaited_once_with('a队', 9007199254740993, True)
+            write.reset_mock()
+
+            other_team = dict(team='c队', cutoff_id='2', sent=False)
+            assert (await client.post(team_path, headers=headers, json=other_team)).status_code == 403
+            assert (await client.post(master_path, headers=headers, json=other_team)).status_code == 401
+            site.roles['20000001'] = ['c队']
+            assert (await client.post(team_path, headers=headers, json=payload)).status_code == 403
+            write.assert_not_awaited()
+
+            master = {'Authorization': 'Bearer test-master'}
+            write.return_value = 0
+            response = await client.post(master_path, headers=master, json=other_team)
+            assert response.status_code == 200
+            assert response.json() == {**other_team, 'changed': 0}
+            write.assert_awaited_once_with('c队', 2, False)
+        await site.close()
+    asyncio.run(run())
+
+
+def test_export_status_rejects_invalid_values_and_reports_missing_cutoff(site):
+    async def run():
+        path = '/api/plug/astrbot_plugin_battle_report/comparison/local-reports/export-status'
+        headers = {'Authorization': 'Bearer test-master'}
+        payload = dict(team='a队', cutoff_id='1', sent=True)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=site.app), base_url='https://test') as client:
+            for invalid in ({'team': ''}, {'team': ['a队']}, {'cutoff_id': '0'}, {'cutoff_id': '1 2'},
+                            {'cutoff_id': 1}, {'cutoff_id': '9223372036854775808'}, {'sent': 'true'}, {'sent': 0}):
+                response = await client.post(path, headers=headers, json={**payload, **invalid})
+                assert response.status_code == 400, response.text
+            write = site.db.set_reports_export_sent_through
+            write.assert_not_awaited()
+            write.side_effect = ValueError('截止战报不存在或不属于本战队喵。')
+            response = await client.post(path, headers=headers, json=payload)
+            assert response.status_code == 400
+            assert '截止战报不存在' in response.json()['message']
         await site.close()
     asyncio.run(run())
 

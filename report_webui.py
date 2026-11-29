@@ -432,6 +432,7 @@ class ComparisonWebUI:
                      ('jobs/<job_id>', self.get, ['GET']), ('jobs/<job_id>/cancel', self.cancel, ['POST']),
                      ('jobs/<job_id>/download', self.download, ['GET']),
                      ('local-reports', self.local_reports, ['GET']), ('cloud-reports', self.cloud_reports, ['GET']),
+                     ('local-reports/export-status', self.local_export_status, ['POST']),
                      ('friendly-limits', self.friendly_limits, ['GET']),
                      ('friendly-limits/reports', self.friendly_limit_reports, ['GET']),
                      ('dispatch/options', self.dispatch_options, ['GET']), ('dispatch/admins', self.dispatch_admins, ['GET']),
@@ -571,6 +572,29 @@ class ComparisonWebUI:
             result = await self.plugin.db.get_webui_local_reports(query.team, query.start, query.end, kind, offset, limit, outcome=outcome)
             return dict(total=result['total'], records=[self.local_record(r) for r in result['records']],
                         offset=offset, limit=limit, query=asdict(query))
+        return await self.respond(handle)
+
+    async def local_export_status(self):
+        async def handle(request):
+            self.require_db()
+            payload = await request.json(default={})
+            if not isinstance(payload, dict):
+                raise ComparisonError('发送状态参数无效。')
+            team, cutoff, sent = payload.get('team'), payload.get('cutoff_id'), payload.get('sent')
+            team = team.strip() if isinstance(team, str) else ''
+            if not team or len(team) > 64 or any(ord(char) < 32 for char in team):
+                raise ComparisonError('请选择本地战队。')
+            if (not isinstance(cutoff, str) or not re.fullmatch(r'[1-9][0-9]{0,18}', cutoff)
+                    or int(cutoff) >= 2**63):
+                raise ComparisonError('截止战报 ID 无效。')
+            if type(sent) is not bool:
+                raise ComparisonError('请选择已发送或未发送。')
+            await self.require_team(team)
+            try:
+                changed = await self.plugin.db.set_reports_export_sent_through(team, int(cutoff), sent)
+            except ValueError as exc:
+                raise ComparisonError(str(exc)) from exc
+            return dict(team=team, cutoff_id=cutoff, sent=sent, changed=changed)
         return await self.respond(handle)
 
     async def friendly_limits(self):

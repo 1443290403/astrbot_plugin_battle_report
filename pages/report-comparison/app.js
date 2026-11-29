@@ -7,6 +7,7 @@ let adminTarget=null,memberTarget=null,playerTarget=null,playerOffset=0,playerSe
 const adminSelected=new Map();
 let adminMemberSequence=0,adminMemberOffset=0,adminMemberTotal=0,adminMemberTimer,adminExpectedKnown=false,adminTeam='',adminReady=false,adminSaving=false;
 let view = 'local', libraryOffset = 0, libraryData, librarySequence = 0;
+let exportRangeTarget = null;
 let auditOffset=0,auditData,auditSequence=0,auditLoading=false;
 let auditDetailTarget=null,auditDetailOffset=0,auditDetailSequence=0,auditDetailLoading=false;
 const selection = new Map();
@@ -53,7 +54,7 @@ function copyButton(text, subject='战报全文') {
   return button;
 }
 function notice(text = '') { $('notice').textContent = text; $('notice').hidden = !text; }
-function setRunning(value) { running = value; $('start').disabled = !dbReady || (value && view === 'comparison'); $('cancel').hidden = !value; $('history').disabled = value; }
+function setRunning(value) { running = value; $('start').disabled = !dbReady || (value && view === 'comparison'); $('cancel').hidden = !value; $('history').disabled = value; syncExportRange(); }
 function monthDates() {
   const [y,m] = $('month').value.split('-').map(Number);
   if (!y || !m) return;
@@ -500,6 +501,76 @@ $('library-next').addEventListener('click',()=>{if(libraryData&&libraryOffset+30
 $('library-select-all').addEventListener('change',()=>{for(const r of libraryData?.records||[]){if($('library-select-all').checked)selection.set(selectKey(r),r);else selection.delete(selectKey(r));}selectionChanged();});
 $('fetch-cloud').addEventListener('click',()=>{activateView('comparison');$('query-form').requestSubmit();});
 
+function syncExportRange() {
+  const button = $('export-range-open');
+  button.hidden = view !== 'local' || !['master','team'].includes(pageRole);
+  button.disabled = !dbReady || !$('team').value.trim();
+}
+function lockExportRange(saving) {
+  for (const field of ['id','status','cancel','submit']) $('export-range-' + field).disabled = saving;
+  $('export-range-submit').textContent = saving ? '正在保存' : '确认设置';
+}
+function closeExportRange() {
+  exportRangeTarget = null;
+  $('export-range-dialog').close();
+  $('export-range-form').reset();
+  $('export-range-team').textContent = '';
+  $('export-range-error').textContent = '';
+  $('export-range-error').hidden = true;
+}
+$('team').addEventListener('input', syncExportRange);
+$('export-range-open').addEventListener('click', () => {
+  if ($('export-range-open').hidden || $('export-range-open').disabled) return;
+  exportRangeTarget = {team:$('team').value.trim(), saving:false};
+  $('export-range-team').textContent = `战队 ${exportRangeTarget.team}`;
+  lockExportRange(false);
+  $('export-range-dialog').showModal();
+});
+$('export-range-cancel').addEventListener('click', closeExportRange);
+$('export-range-dialog').addEventListener('cancel', event => {
+  event.preventDefault();
+  if (!exportRangeTarget?.saving) closeExportRange();
+});
+$('export-range-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const target = exportRangeTarget;
+  if (!target || target.saving) return;
+  const cutoff = $('export-range-id').value;
+  const sent = $('export-range-status').value === 'sent';
+  const errorBox = $('export-range-error');
+  errorBox.hidden = true;
+  target.saving = true;
+  lockExportRange(true);
+  try {
+    const data = await bridge.apiPost('comparison/local-reports/export-status', {
+      team:target.team, cutoff_id:cutoff, sent,
+    });
+    if (target !== exportRangeTarget) return;
+    closeExportRange();
+    const label = data.sent ? '已发送' : '未发送';
+    const message = `${data.team} 的 #${data.cutoff_id} 及之前的战报已设为${label}，本次更新 ${data.changed} 份。`;
+    if (!$('month').value) {
+      notice(message);
+      return;
+    }
+    const version = librarySequence + 1;
+    await loadLibrary();
+    if (version === librarySequence && view === 'local' && $('team').value.trim() === target.team) {
+      notice(libraryData ? message : message + ' 列表刷新失败，请手动刷新。');
+    }
+  } catch (error) {
+    if (target === exportRangeTarget) {
+      errorBox.textContent = error.message;
+      errorBox.hidden = false;
+    }
+  } finally {
+    if (target === exportRangeTarget) {
+      target.saving = false;
+      lockExportRange(false);
+    }
+  }
+});
+
 function dispatchNotice(text='') {$('dispatch-notice').textContent=text;$('dispatch-notice').hidden=!text;}
 function invalidateDispatch() {if(dispatchRunning)return;dispatchId='';$('dispatch-confirm').disabled=true;$('dispatch-retry').hidden=true;$('dispatch-preview').replaceChildren();$('dispatch-results').replaceChildren();}
 async function loadAdmins() {
@@ -853,6 +924,7 @@ function clearManagement(){
 function clearSession(){
   credentialTransport=false;
   clearManagement();
+  closeExportRange();
   clearTimeout(timer);clearTimeout(dispatchTimer);sequence++;librarySequence++;dispatchSequence++;
   auditSequence++;auditDetailSequence++;auditData=undefined;auditOffset=0;auditLoading=false;auditDetailTarget=null;auditDetailLoading=false;clearAuditSummary();
   jobId='';lastResult=undefined;libraryData=undefined;libraryOffset=0;offset=0;dispatchId='';
