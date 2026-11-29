@@ -459,12 +459,18 @@ def _fill_duel_score(lines: list[str], index: int, player_a: str, player_b: str,
     return RecordResult(True, "\n".join(lines).rstrip() + "\n", [new_line], [])
 
 
-def card_player_matches(card: str, report: BattleReport) -> set[tuple[str, str]]:
-    """匹配草稿中完整的战队和参赛 ID，大小写宽容只用于队标。"""
-    matches = set()
+def card_player_matches(card: str, report: BattleReport, *, with_team_tag: bool = True) -> set[tuple[str, str]]:
+    """按带队标名片或完整参赛 ID 匹配草稿中的选手。"""
     card = card.strip().replace("　", " ")
-    for team, names in ((report.team_a, {d.player_a for d in report.duels}),
-                        (report.team_b, {d.player_b for d in report.duels})):
+    if not card:
+        return set()
+    team_players = ((report.team_a, {d.player_a for d in report.duels}),
+                    (report.team_b, {d.player_b for d in report.duels}))
+    if not with_team_tag:
+        return {(team, card) for team, names in team_players if card != "TK" and card in names}
+
+    matches = set()
+    for team, names in team_players:
         tag = f"(?i:{re.escape(team)})"
         for name in names - {"TK"}:
             player = re.escape(name)

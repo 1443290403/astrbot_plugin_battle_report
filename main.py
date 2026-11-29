@@ -354,7 +354,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.38.1")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.38.2")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -2110,12 +2110,17 @@ class BattleReportPlugin(Star):
                 teams = (report.team_a, report.team_b)
                 sender = callback_field(event.message_obj.raw_message, "sender")
                 card = callback_field(sender, "card")
-                players = lineup.card_player_matches(card, report) if isinstance(card, str) and card.strip() else set()
+                card = card if isinstance(card, str) else ""
+                players = lineup.card_player_matches(card, report)
                 if len(players) > 1:
                     return
                 if not players:
                     players = await self.db.get_qq_players_for_teams(str(event.get_sender_id()), teams)
-                result = lineup.record_automatic_score(draft, teams, players, score) if players else None
+                    if not players:
+                        players = lineup.card_player_matches(card, report, with_team_tag=False)
+                        if len(players) != 1:
+                            return
+                result = lineup.record_automatic_score(draft, teams, players, score)
                 if result is not None:
                     await self._send_report_text(event, result.new_text)
                     if message_id:

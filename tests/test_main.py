@@ -237,6 +237,70 @@ def test_automatic_score_fallback_uses_qq_and_both_team_sides(plugin_module, sco
         ev.stop_event.assert_not_called()
 
 
+@pytest.mark.parametrize(('card', 'score', 'expected'), [
+    ('示例 玩家', '20', '示例 玩家  2:0  鸽子'),
+    ('示例　玩家', '12', '示例 玩家  1:2  鸽子'),
+    ('鸽子', '21', '示例 玩家  1:2  鸽子'),
+    ('红莲', '20', None),
+    ('示例', '20', None),
+    ('', '20', None),
+])
+def test_automatic_score_matches_unbound_card(plugin_module, score_plugin, card, score, expected):
+    score_plugin._auto_record_groups.add('100')
+    ev = score_event(plugin_module, score, card)
+
+    asyncio.run(score_plugin.auto_record_score(ev))
+
+    score_plugin.db.get_qq_players_for_teams.assert_awaited_once_with('10001', ('KC', 'DYG'))
+    score_plugin.db.insert_report.assert_not_awaited()
+    if expected:
+        ev.send.assert_awaited_once()
+        assert expected in ev.send.await_args.args[0]
+    else:
+        ev.send.assert_not_awaited()
+        ev.stop_event.assert_not_called()
+
+
+@pytest.mark.parametrize(('first_opponent', 'second_row', 'expected'), [
+    ('红莲', '示例 玩家  0:0  红莲', None),
+    ('对手', '红莲(替)  0:0  鸽子', '红莲(替)  2:0  鸽子'),
+])
+def test_automatic_score_checks_both_sides_across_rounds(
+    plugin_module, score_plugin, first_opponent, second_row, expected,
+):
+    score_plugin._auto_record_groups.add('100')
+    ev = score_event(plugin_module, card='红莲')
+    ev.bot.call_action.return_value['messages'][0]['raw_message'] = AUTO_RECORD_DRAFT.replace(
+        '红莲(替)  0:0  红莲', f'红莲(替)  0:2  {first_opponent}',
+    ) + f'\n{second_row}'
+
+    asyncio.run(score_plugin.auto_record_score(ev))
+
+    if expected:
+        ev.send.assert_awaited_once()
+        assert expected in ev.send.await_args.args[0]
+    else:
+        ev.send.assert_not_awaited()
+
+
+@pytest.mark.parametrize(('bound_player', 'expected'), [
+    ('示例 玩家', '示例 玩家  2:0  鸽子'),
+    ('没上场的ID', None),
+])
+def test_automatic_score_uses_qq_binding_before_unbound_card(plugin_module, score_plugin, bound_player, expected):
+    score_plugin._auto_record_groups.add('100')
+    score_plugin.db.get_qq_players_for_teams.return_value = {('KC', bound_player)}
+    ev = score_event(plugin_module, card='鸽子')
+
+    asyncio.run(score_plugin.auto_record_score(ev))
+
+    if expected:
+        ev.send.assert_awaited_once()
+        assert expected in ev.send.await_args.args[0]
+    else:
+        ev.send.assert_not_awaited()
+
+
 @pytest.mark.parametrize('case', ['off', 'mixed', 'slash', 'zero', 'multiline', 'reply', 'sticker', 'other', 'private', 'self'])
 def test_score_filter_does_not_wake_for_other_messages(plugin_module, score_plugin, case):
     obj = score_plugin
