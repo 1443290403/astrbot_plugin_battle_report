@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.38.4-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.39.0-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -47,7 +47,7 @@
 
 在 AstrBot 后台的插件详情页打开“战报核对”，按战队和月份抓取外部战报站记录，查看匹配、缺失、重复、胜负与内容差异，并排核对原文。支持查询地址导入、进度、取消、历史及JSON导出。“本地战报”为第一个、默认打开的 Tab，“战报核对”第二、“云端战报”第三。列表直接展示完整战报，每份旁边的“复制全文”可直接复制换行和空格；可跨页勾选后批量私聊发送给自定义 QQ 或目标战队的指定管理员。网站记录按云端 ID 存入独立表，重复拉取更新原记录；本地战报与统计保持不变。详见[使用说明](REPORT_COMPARISON_GUIDE.md)。
 
-新增“友谊检查”Tab，默认检查本月本地友谊：每队每天对同一对手最多3胜。可查看双方胜场、超出数量和对应原文；战队管理员仅能检查自己负责的战队。
+“友谊检查”默认检查本月本地友谊，每队每天对同一对手最多 3 胜。点击「查看战报」可读提交原文，或选择一份战报「修改日期」。检查目标日期后，可在双方均不超过 3 胜时确认保存。战队管理员可操作当前负责的战队。
 
 安装／更新插件后自动注册 `/battle-report/` 独立入口；已有HTTPS后台可直接使用，无需另配服务。只有HTTP／IP时需先配置 [HTTPS访问](IP_HTTPS_GUIDE.md)。战队管理员可用独立账号密码，或私聊 OneBot 机器人 `/战报登录` 获取一次性码；原 AstrBot 管理员登录保留。权限在服务端按当前战队管理员 QQ 名单限制，详见 [网页登录指南](TEAM_WEB_LOGIN_GUIDE.md)。
 
@@ -500,7 +500,7 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[下载 v1.38.4 安装包](https://github.com/1443290403/astrbot_plugin_battle_report/raw/refs/heads/install-packages/astrbot_plugin_battle_report-1.38.4.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[下载 v1.39.0 安装包](https://github.com/1443290403/astrbot_plugin_battle_report/raw/refs/heads/install-packages/astrbot_plugin_battle_report-1.39.0.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
@@ -546,6 +546,10 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.39.0
+
+- Web「友谊检查」支持查看提交原文和修改比赛日期。检查会展示目标日期双方移动前后的胜场，保存时重新校验上限。改期后刷新检查结果，战绩与导出使用新日期。
 
 ### v1.38.4
 

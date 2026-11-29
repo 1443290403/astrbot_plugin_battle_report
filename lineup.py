@@ -33,12 +33,14 @@ except ImportError:
 try:
     # AstrBot 以包方式导入插件（data.plugins.<插件名>.main）
     from .battle_report_parser import (
-        BattleReport, RAID_RE, ROUND_RE, RULE_RE, SCORE_RE, _BARE_DATE_RE, _clean_player_name, _cn_to_int,
+        BattleReport, KIND_FRIENDLY, RAID_RE, ROUND_RE, RULE_RE, SCORE_RE, TIME_RE,
+        _BARE_DATE_RE, _clean_player_name, _cn_to_int, _normalize_date,
         determine_match_winner, parse_battle_report,
     )
 except ImportError:  # 单测以顶层模块导入
     from battle_report_parser import (
-        BattleReport, RAID_RE, ROUND_RE, RULE_RE, SCORE_RE, _BARE_DATE_RE, _clean_player_name, _cn_to_int,
+        BattleReport, KIND_FRIENDLY, RAID_RE, ROUND_RE, RULE_RE, SCORE_RE, TIME_RE,
+        _BARE_DATE_RE, _clean_player_name, _cn_to_int, _normalize_date,
         determine_match_winner, parse_battle_report,
     )
 
@@ -763,16 +765,34 @@ def _header_block(raw: str) -> str:
 def report_to_text(r: dict) -> str:
     """生成单份战报的导出文本。
 
-    raw_text 存在时头部逐字保留（时间格式等不变），对局段按双空格重建，保证
+    raw_text 存在时保留头部，比赛日期经更正时使用记录日期。对局段按双空格重建，保证
     『参赛ID与比分间为两个空格』；raw_text 缺失时全量结构化兜底。
     """
     body = format_duels_block(r["duels"])
     if r["raw_text"]:
         head = _header_block(r["raw_text"])
+        if r.get("kind") == KIND_FRIENDLY and r.get("match_time"):
+            head = _friendly_header_date(head, str(r["match_time"]))
         return (head + "\n" + body) if head else body
     return format_report(
         r["team_a"], r["team_b"], r["match_time"], r["rule"], r["location"], r["duels"]
     )
+
+
+def _friendly_header_date(head: str, match_time: str) -> str:
+    lines = head.split("\n")
+    for index in range(len(lines) - 1, -1, -1):
+        found = TIME_RE.match(lines[index])
+        if not found:
+            continue
+        try:
+            if _normalize_date(found.group(1)) == match_time:
+                return head
+        except ValueError:
+            pass
+        lines[index] = lines[index][:found.start(1)] + match_time
+        return "\n".join(lines)
+    return "\n".join([head, f"时间: {match_time}"]).lstrip("\n")
 
 
 def _player_side(r: dict, players: set[str], member_team: str | None = None) -> str | None:

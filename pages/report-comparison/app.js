@@ -10,6 +10,7 @@ let view = 'local', libraryOffset = 0, libraryData, librarySequence = 0;
 let pickingExportRange = false, exportRangeTarget = null;
 let auditOffset=0,auditData,auditSequence=0,auditLoading=false;
 let auditDetailTarget=null,auditDetailOffset=0,auditDetailSequence=0,auditDetailLoading=false;
+let auditDateTarget=null;
 const selection = new Map();
 let dispatchId = '', dispatchTimer, dispatchSequence = 0, dispatchRunning = false;
 const dispatchLabels={prepared:'待确认',running:'发送中',completed:'全部发送成功',partial:'部分未完成',interrupted:'已中断'};
@@ -379,9 +380,18 @@ async function loadAuditReports(){
     if(version!==auditDetailSequence || target!==auditDetailTarget || !$('audit-detail').open || view!=='audit')return;
     target.total=data.total;
     $('audit-detail-records').replaceChildren(...data.records.map(report=>{
-      const card=node('article',null,'library-report'),top=node('div',null,'report-identity');
-      top.append(node('strong',`#${report.id} · 胜方 ${report.winner}`),copyButton(report.body));
-      card.append(top,node('p',`${report.team_a} VS ${report.team_b} · ${report.match_time}`,'audit-detail-meta'),node('pre',report.body));return card;
+      const card=node('article',null,'library-report'),top=node('div',null,'report-meta');
+      const edit=node('button','修改日期','secondary');edit.type='button';
+      edit.setAttribute('aria-label',`修改战报 #${report.id} 的日期`);
+      edit.addEventListener('click',()=>openAuditDate(report,target));
+      const actions=node('div',null,'audit-date-card-actions');
+      actions.append(copyButton(report.original_body || report.body),edit);
+      top.append(node('strong',`#${report.id} · 胜方 ${report.winner}`),actions);
+      const source=node('details');
+      source.open=true;
+      source.append(node('summary',report.original_body?'提交原文':'战报正文'),node('pre',report.original_body || report.body));
+      card.append(top,node('p',`${report.team_a} VS ${report.team_b} · ${report.match_time}`,'audit-detail-meta'),source);
+      return card;
     }));
     $('audit-detail-notice').hidden=data.records.length>0;
     $('audit-detail-notice').textContent=data.total?'此页没有战报，请切换页码。':'对应战报已不存在，请关闭后重新检查。';
@@ -393,9 +403,87 @@ async function loadAuditReports(){
   }finally{if(version===auditDetailSequence){auditDetailLoading=false;$('audit-detail-records').inert=false;}}
 }
 $('audit-detail-close').addEventListener('click',()=>$('audit-detail').close());
-$('audit-detail').addEventListener('close',()=>{auditDetailSequence++;auditDetailTarget=null;auditDetailLoading=false;$('audit-detail-records').replaceChildren();$('audit-detail-title').textContent='对应战报';$('audit-detail-notice').textContent='';$('audit-detail-page-label').textContent='';});
+$('audit-detail').addEventListener('close',()=>{
+  closeAuditDate();
+  auditDetailSequence++;auditDetailTarget=null;auditDetailLoading=false;
+  $('audit-detail-records').replaceChildren();$('audit-detail-title').textContent='对应战报';
+  $('audit-detail-notice').textContent='';$('audit-detail-page-label').textContent='';
+  $('audit-detail-updated').textContent='';$('audit-detail-updated').hidden=true;
+});
 $('audit-detail-prev').addEventListener('click',()=>{if(!auditDetailLoading && auditDetailOffset){auditDetailOffset-=30;loadAuditReports();}});
 $('audit-detail-next').addEventListener('click',()=>{if(!auditDetailLoading && auditDetailTarget && auditDetailOffset+30<auditDetailTarget.total){auditDetailOffset+=30;loadAuditReports();}});
+
+function auditDateStatus(message=''){
+  $('audit-date-result').textContent=message;
+  $('audit-date-result').hidden=!message;
+}
+function syncAuditDateActions(){
+  const target=auditDateTarget,input=$('audit-date-value'),pending=!!target?.pending;
+  input.disabled=pending;
+  const valid=target && input.value && input.value!==target.oldDate && input.validity.valid;
+  $('audit-date-cancel').disabled=pending;
+  $('audit-date-check').disabled=pending || !valid;
+  $('audit-date-save').disabled=pending || !valid || target.approvedDate!==input.value;
+}
+function openAuditDate(report,detail){
+  if(detail!==auditDetailTarget || auditDetailLoading)return;
+  auditDateTarget={detail,id:report.id,oldDate:report.match_time,pending:false,approvedDate:''};
+  $('audit-date-match').textContent=`#${report.id} · ${report.team_a} VS ${report.team_b} · ${report.match_time}`;
+  $('audit-date-value').value=report.match_time;
+  $('audit-date-body').textContent=report.original_body || report.body;
+  $('audit-date-body-label').textContent=report.original_body ? '查看提交原文' : '查看战报正文';
+  $('audit-date-body-label').parentElement.open=false;
+  auditDateStatus();
+  syncAuditDateActions();
+  $('audit-date-dialog').showModal();
+}
+function closeAuditDate(){
+  auditDateTarget=null;
+  $('audit-date-dialog').close();
+  $('audit-date-match').textContent='';$('audit-date-body').textContent='';
+  $('audit-date-value').value='';
+  auditDateStatus();
+}
+async function checkAuditDate(save){
+  const target=auditDateTarget, date=$('audit-date-value').value;
+  if(!target || target.pending || $('audit-date-check').disabled || (save && target.approvedDate!==date))return;
+  target.pending=true;
+  syncAuditDateActions();
+  auditDateStatus(save?'正在校验并保存':'正在检查目标日期');
+  try{
+    const result=await bridge.apiPost(`comparison/friendly-limits/reports/${target.id}/date`,{
+      team:target.detail.query.team,old_date:target.oldDate,new_date:date,save,
+    });
+    if(auditDateTarget!==target || view!=='audit' || !$('audit-date-dialog').open)return;
+    if(result.saved){
+      closeAuditDate();
+      $('audit-detail-updated').textContent=`战报 #${target.id} 的比赛日期已改为 ${result.new_date}。`;
+      $('audit-detail-updated').hidden=false;
+      auditOffset=0;auditDetailOffset=0;
+      await Promise.all([loadAudit(),loadAuditReports()]);
+      return;
+    }
+    target.approvedDate=result.allowed ? date : '';
+    const counts=`${result.team} ${result.wins} → ${result.next_wins} 胜，${result.opponent} ${result.opponent_wins} → ${result.next_opponent_wins} 胜`;
+    auditDateStatus(`${result.new_date} · ${counts}。每队上限 ${result.daily_limit} 胜，${result.allowed?'可以保存':'超限，请选择其他日期'}。`);
+  }catch(error){
+    if(auditDateTarget===target){target.approvedDate='';auditDateStatus(error.message);}
+  }finally{
+    if(auditDateTarget===target){target.pending=false;syncAuditDateActions();}
+  }
+}
+$('audit-date-value').addEventListener('input',()=>{
+  if(auditDateTarget)auditDateTarget.approvedDate='';
+  auditDateStatus();syncAuditDateActions();
+});
+$('audit-date-check').addEventListener('click',()=>checkAuditDate(false));
+$('audit-date-form').addEventListener('submit',event=>{event.preventDefault();checkAuditDate(true);});
+$('audit-date-cancel').addEventListener('click',closeAuditDate);
+$('audit-date-dialog').addEventListener('cancel',event=>{
+  event.preventDefault();
+  if(!auditDateTarget?.pending)closeAuditDate();
+});
+
 function activateView(next) {
   const management=['teams','members'].includes(next);
   if(management && pageRole!=='master')return;
@@ -944,6 +1032,7 @@ function clearSession(){
   credentialTransport=false;
   clearManagement();
   closeExportRange();
+  closeAuditDate();
   clearTimeout(timer);clearTimeout(dispatchTimer);sequence++;librarySequence++;dispatchSequence++;
   auditSequence++;auditDetailSequence++;auditData=undefined;auditOffset=0;auditLoading=false;auditDetailTarget=null;auditDetailLoading=false;clearAuditSummary();
   jobId='';lastResult=undefined;libraryData=undefined;libraryOffset=0;offset=0;dispatchId='';

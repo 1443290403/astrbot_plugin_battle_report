@@ -4,6 +4,7 @@ import copy
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict
+from datetime import date
 import json
 import logging
 from pathlib import Path
@@ -121,6 +122,7 @@ def test_friendly_audit_summary_and_details_stay_in_authorized_team_scope(site):
             site.db.get_daily_friendly_counts.assert_awaited_once_with('a队','2026-11-01','2026-11-30')
             detail=await client.get(base+'friendly-limits/reports',headers=headers,params={**params,'day':'2026-11-01','opponent':'b队'})
             assert detail.status_code==200 and detail.json()['records'][0]['body']==sample.BODY
+            assert detail.json()['records'][0]['original_body']==sample.BODY
             site.db.get_daily_friendly_reports.assert_awaited_once_with('a队','2026-11-01','b队',0,30)
             before=site.db.get_daily_friendly_counts.await_count
             assert (await client.get(base+'friendly-limits',headers=headers,params={**params,'team':'c队'})).status_code==403
@@ -131,6 +133,42 @@ def test_friendly_audit_summary_and_details_stay_in_authorized_team_scope(site):
             assert (await client.get('/api/plug/astrbot_plugin_battle_report/comparison/friendly-limits',headers=headers,params=params)).status_code==401
             site.roles['20000001']=[]
             assert (await client.get(base+'friendly-limits',headers=headers,params=params)).status_code==401
+        await site.close()
+    asyncio.run(run())
+
+
+def test_friendly_date_preview_and_save_require_current_team_authorization(site):
+    move = site.db.move_daily_friendly_report = AsyncMock()
+
+    async def run():
+        suffix = 'friendly-limits/reports/1781/date'
+        team_path = '/battle-report/api/comparison/' + suffix
+        master_path = '/api/plug/astrbot_plugin_battle_report/comparison/' + suffix
+        payload = dict(team='a队', old_date='2026-11-01', new_date='2026-10-31', save=False)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=site.app), base_url='https://test') as client:
+            assert (await client.post(team_path, json=payload)).status_code == 401
+            token = await team_login(site, client)
+            headers = {'Authorization': 'Bearer ' + token}
+            for changes in (dict(team='c队'), dict(new_date='2026-11-31'), dict(save='true')):
+                response = await client.post(team_path, headers=headers, json={**payload, **changes})
+                assert response.status_code == (403 if 'team' in changes else 400)
+            move.assert_not_awaited()
+
+            move.return_value = dict(allowed=False, saved=False, next_wins=4)
+            preview = await client.post(team_path, headers=headers, json=payload)
+            assert preview.status_code == 200 and preview.json() == move.return_value
+            move.assert_awaited_once_with('a队', 1781, date(2026, 11, 1), date(2026, 10, 31), save=False)
+            move.reset_mock()
+
+            move.return_value = dict(allowed=True, saved=True)
+            saved = await client.post(master_path, headers={'Authorization': 'Bearer test-master'},
+                                      json={**payload, 'team': 'c队', 'save': True})
+            assert saved.status_code == 200 and saved.json()['saved']
+            move.assert_awaited_once_with('c队', 1781, date(2026, 11, 1), date(2026, 10, 31), save=True)
+            move.reset_mock()
+            site.roles['20000001'] = ['c队']
+            assert (await client.post(team_path, headers=headers, json={**payload, 'save': True})).status_code == 403
+            move.assert_not_awaited()
         await site.close()
     asyncio.run(run())
 

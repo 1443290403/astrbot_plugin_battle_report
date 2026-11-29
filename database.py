@@ -24,13 +24,15 @@ except ImportError:
 try:
     from . import stats
     from .battle_report_parser import (
-        KIND_FRIENDLY, KIND_RAID, RAID_PLACEHOLDER, report_fingerprint,
+        BattleReport, Duel, KIND_FRIENDLY, KIND_RAID, RAID_PLACEHOLDER, report_fingerprint,
     )
+    from .friendly_audit import friendly_date_projection, friendly_side
 except ImportError:  # 单元测试以顶层模块方式导入 database
     import stats
     from battle_report_parser import (
-        KIND_FRIENDLY, KIND_RAID, RAID_PLACEHOLDER, report_fingerprint,
+        BattleReport, Duel, KIND_FRIENDLY, KIND_RAID, RAID_PLACEHOLDER, report_fingerprint,
     )
+    from friendly_audit import friendly_date_projection, friendly_side
 
 SCHEMA_VERSION = 22
 
@@ -38,6 +40,10 @@ _DB_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
 # MySQL 唯一键冲突（ER.DUP_ENTRY）
 _DUP_ENTRY = 1062
+_DAILY_FRIENDLY_COUNTS = """SELECT match_time, team_a, team_b, winner, COUNT(*) AS match_count
+                           FROM matches WHERE home_team = %s AND kind = 'friendly'
+                             AND match_time BETWEEN %s AND %s
+                           GROUP BY match_time, team_a, team_b, winner"""
 
 
 class DuplicateReportError(Exception):
@@ -547,15 +553,43 @@ class Database:
 
     # ---------- 战报写入 / 删除 ----------
 
+    @asynccontextmanager
+    async def _locked_connection(self, name: str, busy_message: str):
+        assert self.pool is not None
+        key = hashlib.sha256(name.encode()).hexdigest()
+        async with self.pool.acquire() as conn:
+            try:
+                async with conn.cursor() as cur:
+                    await cur.execute("SELECT GET_LOCK(%s, 10)", (key,))
+                    acquired = (await cur.fetchone())[0]
+            except BaseException:
+                conn.close()
+                raise
+            if acquired != 1:
+                raise RuntimeError(busy_message)
+            try:
+                yield conn
+            finally:
+                try:
+                    async with conn.cursor() as cur:
+                        await cur.execute("SELECT RELEASE_LOCK(%s)", (key,))
+                except BaseException:
+                    conn.close()
+                    raise
+
+    def _report_write_connection(self):
+        # The DB collation can treat different spellings of a team as equal.
+        # Serialize writers for the database so each check sees the preceding commit.
+        return self._locked_connection(f"battle-report:report-write:{self.db}", "战报操作繁忙，请稍后重试")
+
     async def insert_report(self, report, winner: str = "", home_team: str = "", raw_text: str = "") -> int:
         """插入一份战报（match + duels），返回 match_id。winner 为胜者，home_team 为上传方主体战队，raw_text 为原始战报文本（逐字回放导出用）。
 
         内容指纹与既有战报完全相同时抛 `DuplicateReportError`（带已存在的
         match_id），且不写入任何数据 —— 同一份战报提交两次会让统计翻倍。
         """
-        assert self.pool is not None
         fingerprint = report_fingerprint(report, home_team)
-        async with self.pool.acquire() as conn:
+        async with self._report_write_connection() as conn:
             await conn.begin()
             try:
                 async with conn.cursor() as cur:
@@ -651,7 +685,7 @@ class Database:
                         row = await cur.fetchone()
                     raise DuplicateReportError(int(row[0]) if row else None) from None
                 raise
-            except Exception:
+            except BaseException:
                 await conn.rollback()
                 raise
 
@@ -661,8 +695,7 @@ class Database:
         先按群归属校验后删除 duels 关联数据，再删除 matches 本身。若外键
         ON DELETE CASCADE 未生效（旧表结构），duels 不会残留。
         """
-        assert self.pool is not None
-        async with self.pool.acquire() as conn:
+        async with self._report_write_connection() as conn:
             await conn.begin()
             try:
                 async with conn.cursor() as cur:
@@ -678,7 +711,7 @@ class Database:
                     )
                     deleted = cur.rowcount
                 await conn.commit()
-            except Exception:
+            except BaseException:
                 await conn.rollback()
                 raise
         return deleted > 0
@@ -809,10 +842,11 @@ class Database:
 
     async def backfill_group_home(self, group_id: str, home_team: str) -> None:
         """把该群已有战报的 home_team 回填为当前主体。"""
-        await self._execute(
-            "UPDATE matches SET home_team = %s WHERE group_id = %s AND home_team = ''",
-            (home_team, group_id),
-        )
+        async with self._report_write_connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "UPDATE matches SET home_team = %s WHERE group_id = %s AND home_team = ''",
+                (home_team, group_id),
+            )
 
     # ---------- 群禁用 ----------
 
@@ -955,30 +989,16 @@ class Database:
     @asynccontextmanager
     async def _identity_cursor(self, home_team: str):
         """同战队身份操作串行化（含多进程），并在一笔事务里完成校验和写入。"""
-        assert self.pool is not None
-        lock_key = hashlib.sha256(
-            f"battle-report:identity:{self.db}:{home_team.casefold()}".encode()
-        ).hexdigest()
-        async with self.pool.acquire() as conn:
+        name = f"battle-report:identity:{self.db}:{home_team.casefold()}"
+        async with self._locked_connection(name, "身份操作繁忙，请稍后重试") as conn:
             async with conn.cursor(aiomysql.DictCursor) as cur:
-                await cur.execute("SELECT GET_LOCK(%s, 10) AS acquired", (lock_key,))
-                if (await cur.fetchone())["acquired"] != 1:
-                    raise RuntimeError("身份操作繁忙，请稍后重试")
+                await conn.begin()
                 try:
-                    await conn.begin()
-                    try:
-                        yield cur
-                        await conn.commit()
-                    except BaseException:
-                        await conn.rollback()
-                        raise
-                finally:
-                    try:
-                        await cur.execute("SELECT RELEASE_LOCK(%s)", (lock_key,))
-                    except BaseException:
-                        # 命名锁属于连接，释放失败的连接不能放回连接池。
-                        conn.close()
-                        raise
+                    yield cur
+                    await conn.commit()
+                except BaseException:
+                    await conn.rollback()
+                    raise
 
     async def _find_or_create_user(self, cur, home_team: str, name: str, qq_id: str) -> int:
         if qq_id:
@@ -2267,11 +2287,7 @@ class Database:
 
     async def get_daily_friendly_counts(self, home_team: str, start: str, end: str) -> list[dict]:
         """Count whole matches across groups; return monthly counts without paging."""
-        return await self._query(
-            """SELECT match_time, team_a, team_b, winner, COUNT(*) AS match_count
-               FROM matches WHERE home_team = %s AND kind = 'friendly'
-                 AND match_time BETWEEN %s AND %s
-               GROUP BY match_time, team_a, team_b, winner""", (home_team, start, end))
+        return await self._query(_DAILY_FRIENDLY_COUNTS, (home_team, start, end))
 
     async def get_daily_friendly_reports(self, home_team: str, day: str, opponent: str,
                                          offset: int, limit: int) -> dict:
@@ -2287,6 +2303,59 @@ class Database:
                                 params + (limit, offset))
         reports = await self.get_webui_local_reports_by_ids(home_team, [int(r['id']) for r in ids])
         return dict(total=int(count[0]['n']), records=sorted(reports, key=lambda r: r['match_id'], reverse=True))
+
+    async def move_daily_friendly_report(self, home_team: str, match_id: int, old_date: date,
+                                         new_date: date, *, save: bool) -> dict:
+        """Preview the destination or validate and move the report in one transaction."""
+        if new_date == old_date:
+            raise ValueError("请选择不同的比赛日期。")
+        assert self.pool is not None
+        connection = self._report_write_connection() if save else self.pool.acquire()
+        async with connection as conn:
+            await conn.begin()
+            try:
+                async with conn.cursor(aiomysql.DictCursor) as cur:
+                    await cur.execute(
+                        """SELECT home_team, match_time, team_a, team_b, winner, rule FROM matches
+                           WHERE id = %s AND home_team = %s AND kind = 'friendly'"""
+                        + (" FOR UPDATE" if save else ""), (match_id, home_team),
+                    )
+                    match = await cur.fetchone()
+                    side = friendly_side(match, home_team) if match else None
+                    if side is None:
+                        raise ValueError("找不到该战队可修改日期的友谊战报。")
+                    if match["match_time"] != old_date:
+                        raise ValueError("这份战报的比赛日期已变化，请刷新后重试。")
+                    opponent, home_won = side
+                    await cur.execute(_DAILY_FRIENDLY_COUNTS, (home_team, new_date, new_date))
+                    result = friendly_date_projection(await cur.fetchall(), home_team, opponent, home_won)
+                    result.update(match_id=str(match_id), team=home_team, opponent=opponent,
+                                  old_date=old_date.isoformat(), new_date=new_date.isoformat(), saved=False)
+                    if save and result["allowed"]:
+                        await cur.execute(
+                            """SELECT round_no, player_a, score_a, player_b, score_b, a_sub, b_sub, ruled
+                               FROM duels WHERE match_id = %s ORDER BY seq, id""", (match_id,),
+                        )
+                        report = BattleReport(
+                            team_a=match["team_a"], team_b=match["team_b"], rule=match["rule"],
+                            match_time=new_date.isoformat(), duels=[Duel(**row) for row in await cur.fetchall()],
+                        )
+                        fingerprint = report_fingerprint(report, match["home_team"])
+                        try:
+                            await cur.execute(
+                                "UPDATE matches SET match_time = %s, fingerprint = %s WHERE id = %s",
+                                (new_date, fingerprint, match_id),
+                            )
+                        except IntegrityError as exc:
+                            if exc.args[0] == _DUP_ENTRY and "uk_matches_fingerprint" in str(exc):
+                                raise ValueError("目标日期已存在相同内容的战报。") from exc
+                            raise
+                        result["saved"] = True
+                await conn.commit()
+            except BaseException:
+                await conn.rollback()
+                raise
+        return result
 
     async def get_webui_local_reports_by_ids(self, home_team: str, ids: list[int]) -> list[dict]:
         return await self.get_reports_for_export(home_team, match_ids=ids, include_upload_info=True)

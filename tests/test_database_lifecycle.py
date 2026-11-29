@@ -26,14 +26,18 @@ def test_duplicate_conflict_does_not_borrow_second_connection():
     class Cursor:
         def __init__(self):
             self.lookup = 0
+            self.acquiring = False
 
         async def execute(self, sql, params=()):
+            self.acquiring = sql.startswith('SELECT GET_LOCK')
             if sql.startswith('SELECT id'):
                 self.lookup += 1
             elif 'INSERT INTO matches' in sql:
                 raise IntegrityError(1062, "Duplicate entry for key 'uk_matches_fingerprint'")
 
         async def fetchone(self):
+            if self.acquiring:
+                return (1,)
             return None if self.lookup == 1 else (42,)
 
     cur = Cursor()

@@ -435,6 +435,7 @@ class ComparisonWebUI:
                      ('local-reports/export-status', self.local_export_status, ['POST']),
                      ('friendly-limits', self.friendly_limits, ['GET']),
                      ('friendly-limits/reports', self.friendly_limit_reports, ['GET']),
+                     ('friendly-limits/reports/<match_id>/date', self.friendly_report_date, ['POST']),
                      ('dispatch/options', self.dispatch_options, ['GET']), ('dispatch/admins', self.dispatch_admins, ['GET']),
                      ('dispatch/prepare', self.dispatch_prepare, ['POST']), ('dispatch/<batch_id>', self.dispatch_get, ['GET']),
                      ('dispatch/<batch_id>/send', self.dispatch_send, ['POST']),
@@ -629,8 +630,39 @@ class ComparisonWebUI:
                     or any(ord(c) < 32 for c in opponent)):
                 raise ComparisonError('对手战队无效。')
             result = await self.plugin.db.get_daily_friendly_reports(query.team, day, opponent, offset, limit)
-            return dict(total=result['total'], records=[self.local_record(r) for r in result['records']],
+            records = [dict(self.local_record(r), original_body=r['raw_text']) for r in result['records']]
+            return dict(total=result['total'], records=records,
                         offset=offset, limit=limit, query=asdict(query), day=day, opponent=opponent)
+        return await self.respond(handle)
+
+    async def friendly_report_date(self, match_id):
+        async def handle(request):
+            self.require_db()
+            if not re.fullmatch(r'[1-9][0-9]{0,18}', match_id) or int(match_id) >= 2**63:
+                raise ComparisonError('战报编号无效。')
+            data = await request.json(default={})
+            if not isinstance(data, dict) or type(data.get('save')) is not bool:
+                raise ComparisonError('日期修改参数无效。')
+            team = data.get('team')
+            team = team.strip() if isinstance(team, str) else ''
+            if not team or len(team) > 64 or any(ord(c) < 32 for c in team):
+                raise ComparisonError('请选择本地战队。')
+            dates = []
+            for key in ('old_date', 'new_date'):
+                value = data.get(key)
+                try:
+                    if not isinstance(value, str) or not re.fullmatch(r'[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}', value):
+                        raise ValueError
+                    dates.append(date.fromisoformat(value))
+                except ValueError as exc:
+                    raise ComparisonError('请输入有效的比赛日期。') from exc
+            await self.require_team(team)
+            try:
+                return await self.plugin.db.move_daily_friendly_report(
+                    team, int(match_id), *dates, save=data['save'],
+                )
+            except ValueError as exc:
+                raise ComparisonError(str(exc)) from exc
         return await self.respond(handle)
 
     async def cloud_reports(self):

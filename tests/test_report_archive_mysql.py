@@ -1,12 +1,14 @@
 """仅在明确启用隔离测试MySQL时执行；绝不读取插件生产配置。"""
 import asyncio
 import os
+from datetime import date
 from uuid import uuid4
 
 import pytest
 from conftest import DEFAULTS
-from database import Database, SCHEMA_VERSION
+from database import Database, DuplicateReportError, SCHEMA_VERSION
 from battle_report_parser import parse_battle_report
+from lineup import report_to_text
 from report_site import enrich
 
 pytestmark=pytest.mark.skipif(os.environ.get('ASTRBOT_TEST_MYSQL_ENABLE')!='1',reason='requires explicit isolated MySQL opt-in')
@@ -100,6 +102,77 @@ def test_archive_batch_is_atomic_on_sql_failure():
         with pytest.raises(Exception,match='isolated rollback test'):
             await db.archive_cloud_reports([cloud('1'),cloud('2')],'a队','https://rep.ygobbs2.com/')
         assert (await db._query('SELECT COUNT(*) AS n FROM cloud_battle_reports'))[0]['n']==0
+    run_db(check)
+
+
+async def insert_friendly(db, day, player, *, winner='A队', home='A队', reverse=False):
+    a, b = ('B队', 'A队') if reverse else ('A队', 'B队')
+    score = '2:0' if winner == a else '0:2'
+    body = BODY.replace('a队 VS b队', f'{a} VS {b}').replace('2026.10.10', day.isoformat())
+    body = body.replace('云玩家  2:0  萌新', f'{player} {score} 萌新')
+    report = parse_battle_report(body).report
+    report.group_id = player
+    return await db.insert_report(report, winner, home, body), body
+
+
+def test_move_friendly_date_preserves_original_and_checks_both_teams_and_duplicates():
+    async def check(db):
+        old = date(2026, 11, 1)
+        new = date(2026, 10, 31)
+        blocked = date(2026, 11, 3)
+        duplicate_day = date(2026, 11, 4)
+        mid, original = await insert_friendly(db, old, '示例 玩家')
+        for i in range(3):
+            await insert_friendly(db, new, f'对手胜{i}', winner='B队', reverse=bool(i % 2))
+        for i in range(2):
+            await insert_friendly(db, new, f'本队胜{i}', reverse=bool(i % 2))
+        for i in range(4):
+            await insert_friendly(db, blocked, f'对手额外胜{i}', winner='B队')
+        await insert_friendly(db, new, '另一战队归档', home='B队')
+        await insert_friendly(db, duplicate_day, '示例 玩家')
+        await db.set_reports_export_sent_through('A队', mid, True)
+
+        preview = await db.move_daily_friendly_report('A队', mid, old, new, save=False)
+        assert (preview['wins'], preview['opponent_wins'], preview['next_wins'], preview['next_opponent_wins']) == (2, 3, 3, 3)
+        assert preview['allowed'] and not preview['saved']
+        denied = await db.move_daily_friendly_report('A队', mid, old, blocked, save=True)
+        assert not denied['allowed'] and not denied['saved'] and denied['next_opponent_wins'] == 4
+        with pytest.raises(ValueError, match='相同内容'):
+            await db.move_daily_friendly_report('A队', mid, old, duplicate_day, save=True)
+        with pytest.raises(ValueError, match='找不到'):
+            await db.move_daily_friendly_report('B队', mid, old, new, save=True)
+        assert (await db.get_webui_local_reports_by_ids('A队', [mid]))[0]['match_time'] == str(old)
+        assert (await db.get_player_record('A队', '示例 玩家', str(new), str(new)))['wins'] == 0
+
+        saved = await db.move_daily_friendly_report('A队', mid, old, new, save=True)
+        assert saved['saved']
+        r, = await db.get_webui_local_reports_by_ids('A队', [mid])
+        assert r['match_time'] == str(new) and r['raw_text'] == original and r['export_sent']
+        assert f'时间: {new}' in report_to_text(r)
+        assert '示例 玩家  2:0  萌新' in report_to_text(r)
+        assert (await db.get_player_record('A队', '示例 玩家', str(new), str(new)))['wins'] == 1
+        moved_body = parse_battle_report(report_to_text(r)).report
+        with pytest.raises(DuplicateReportError) as error:
+            await db.insert_report(moved_body, 'A队', 'A队')
+        assert error.value.match_id == mid
+        with pytest.raises(ValueError, match='日期已变化'):
+            await db.move_daily_friendly_report('A队', mid, old, new, save=True)
+    run_db(check)
+
+
+def test_two_concurrent_friendly_date_moves_share_destination_capacity():
+    async def check(db):
+        old, new = date(2026, 11, 1), date(2026, 11, 2)
+        ids = [(await insert_friendly(db, old, f'待移{i}'))[0] for i in range(2)]
+        for i in range(2):
+            await insert_friendly(db, new, f'目标已有{i}')
+        results = await asyncio.gather(
+            *(db.move_daily_friendly_report('A队', mid, old, new, save=True) for mid in ids),
+        )
+        assert sorted(item['next_wins'] for item in results) == [3, 4]
+        assert sum(item['saved'] for item in results) == 1
+        details = await db.get_daily_friendly_reports('a队', str(new), 'B队', 0, 30)
+        assert details['total'] == 3
     run_db(check)
 
 
