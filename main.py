@@ -354,7 +354,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.38.0")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.38.1")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -2073,11 +2073,6 @@ class BattleReportPlugin(Star):
                 if error:
                     yield event.plain_result(error)
                     return
-                if not await self._is_super_admin(event):
-                    home = await self.db.get_group_home(group_id)
-                    if not home or not await self._has_team_permission(event, home):
-                        yield event.plain_result("❌ 只有本群绑定战队的管理员或超级管理员才能设置自动记分喵。")
-                        return
                 await self.db.set_group_auto_record(group_id, enabled)
                 if enabled:
                     self._auto_record_groups.add(group_id)

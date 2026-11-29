@@ -259,17 +259,16 @@ def test_score_filter_does_not_wake_for_other_messages(plugin_module, score_plug
     ev.send.assert_not_awaited()
 
 
-def test_automatic_record_switch_is_admin_only_and_changes_only_after_save(plugin_module, score_plugin):
+def test_group_member_can_change_automatic_record_only_after_save(plugin_module, score_plugin):
     obj = score_plugin
+    obj.config['submit_requires_admin'] = True
+    obj.db.get_group_home.return_value = None
 
     async def run():
         on = score_event(plugin_module, '/auto on')
         off = score_event(plugin_module, '/自动记录 off')
-        assert '本群绑定战队的管理员或超级管理员' in (await collect(obj.set_auto_record(on)))[0]
-        obj.db.set_group_auto_record.assert_not_awaited()
-        obj.db.is_team_admin.return_value = True
+        on.get_group.return_value = off.get_group.return_value = None
         assert '已开启' in (await collect(obj.set_auto_record(on)))[0]
-        obj.db.is_team_admin.assert_awaited_with('KC', '10001')
         assert obj._auto_record_groups == {'100'}
         obj.db.set_group_auto_record.assert_awaited_once_with('100', True)
         assert not obj.auto_record_score.custom_filter.filter(score_event(plugin_module, group='101'), {})
@@ -280,32 +279,38 @@ def test_automatic_record_switch_is_admin_only_and_changes_only_after_save(plugi
         assert '已关闭' in (await collect(obj.set_auto_record(off)))[0]
         assert obj._auto_record_groups == set()
         assert obj.db.set_group_auto_record.await_args.args == ('100', False)
+        obj.db.get_group_home.assert_not_awaited()
+        obj.db.is_team_admin.assert_not_awaited()
+        on.get_group.assert_not_awaited()
+        off.get_group.assert_not_awaited()
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(('is_super', 'home', 'astrbot_admin'), [
-    (True, None, False), (False, 'KC', True), (False, None, True),
+@pytest.mark.parametrize(('blocked', 'notice'), [
+    ('private', '这个要在群里用'), ('banned', '禁用插件功能'),
+    ('db', '连不上数据库'), ('platform', None), ('official', None),
 ])
-def test_automatic_record_switch_uses_plugin_roles_only(plugin_module, score_plugin, is_super, home, astrbot_admin):
+def test_automatic_record_switch_checks_group_and_platform(plugin_module, score_plugin, blocked, notice):
     obj = score_plugin
-    obj.db.get_group_home.return_value = home
-    obj.db.is_team_admin.side_effect = lambda team, qq: (team, qq) == ('OTHER', '10001')
-    if is_super:
-        obj.config['super_admin'] = '10001'
-    ev = score_event(plugin_module, '/自动记录 on')
-    ev.is_admin = lambda: astrbot_admin
+    ev = score_event(plugin_module, '/自动记录 on', group='' if blocked == 'private' else '100')
+    if blocked == 'banned':
+        obj.db.get_group_ban.return_value = True
+    if blocked == 'db':
+        obj.db_ready = False
+    if blocked == 'platform':
+        obj.config['platform_command_defaults'] = {'aiocqhttp': {'mode': '全部屏蔽'}}
+    if blocked == 'official':
+        ev.get_platform_name = lambda: 'qq_official'
 
-    response = asyncio.run(collect(obj.set_auto_record(ev)))[0]
+    responses = asyncio.run(collect(obj.set_auto_record(ev)))
 
-    ev.get_group.assert_not_awaited()  # QQ 群管和群主不参与授权
-    if is_super:
-        assert '已开启' in response
-        obj.db.set_group_auto_record.assert_awaited_once_with('100', True)
-        obj.db.get_group_home.assert_not_awaited()
+    if notice:
+        assert notice in responses[0]
     else:
-        assert '本群绑定战队的管理员或超级管理员' in response
-        obj.db.set_group_auto_record.assert_not_awaited()
+        assert responses == []
+    obj.db.set_group_auto_record.assert_not_awaited()
+    assert not obj._auto_record_groups
 
 
 @pytest.mark.parametrize('command', ['/auto on', '/自动记录 on', '/autofill on', 'auto on'])
@@ -313,7 +318,6 @@ def test_automatic_record_command_wakes_for_exact_slash_aliases(plugin_module, s
     obj = score_plugin
     ev = score_event(plugin_module, command)
     obj.config['platform_command_defaults'] = {'aiocqhttp': {'allowed_commands': ['记录']}}
-    obj.db.is_team_admin.return_value = True
     from astrbot.core.star.star_handler import star_handlers_registry
     handler = next(h for h in star_handlers_registry.handlers if h.handler_name == 'set_auto_record')
     allowed = all(handler_filter.filter(ev, {'wake_prefix': ['!']}) for handler_filter in handler.event_filters)

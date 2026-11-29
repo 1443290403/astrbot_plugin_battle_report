@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.38.0-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.38.1-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -97,7 +97,7 @@
 
 ### 自动记分
 
-- 自动记分在 SnowLuma／OneBot QQ 群默认关闭。只有本群绑定战队的管理员和插件超级管理员可用 `/auto on` 或 `/自动记录 on` 开启，用 `/auto off` 或 `/自动记录 off` 关闭。设置按群保存，重启后继续生效。
+- 自动记分在 SnowLuma／OneBot QQ 群默认关闭。群成员可用 `/auto on` 或 `/自动记录 on` 开启，用 `/auto off` 或 `/自动记录 off` 关闭。设置按群保存，重启后继续生效。
 - 开启后，选手可单独发送 `02`、`12`、`21`、`20` 或 `2:0`。前一位是自己的得分，后一位是对手的得分。右侧选手发 `20` 时，战报按左右顺序写为 `0:2`。
 - 优先匹配群名片里的完整队标和参赛 ID，例如 `KC-红莲`、`KC 红莲`、`KC红莲`、`红莲@KC`。名片匹配不到时，用发送者 QQ 号查对阵双方战队的参赛 ID 绑定。
 - 机器人只填写本群最新友谊战报草稿中唯一匹配的 `0:0` 对阵，并发出更新后的完整战报。比赛结束后，仍通过 `/发送` 提交战报入库。
@@ -498,7 +498,7 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[下载 v1.38.0 安装包](https://github.com/1443290403/astrbot_plugin_battle_report/raw/refs/heads/install-packages/astrbot_plugin_battle_report-1.38.0.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[下载 v1.38.1 安装包](https://github.com/1443290403/astrbot_plugin_battle_report/raw/refs/heads/install-packages/astrbot_plugin_battle_report-1.38.1.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
@@ -544,6 +544,10 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.38.1
+
+- SnowLuma／OneBot 群成员可用 `/auto on` 和 `/auto off` 设置本群自动记分。开关继续遵循群启用状态和平台指令白名单。
 
 ### v1.38.0
 
