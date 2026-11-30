@@ -1668,25 +1668,58 @@ def test_single_report_timing_correlates_database_and_framework_reply(auto_repor
     text = report()
     ev = make_event(text)
     ev.message_obj.message_id = 'fixture-message'
+    original_send = ev.send
+    original_send.return_value = 'adapter result'
     caplog.set_level(logging.INFO, logger='test_plugin')
 
     async def run():
         responses = obj.auto_submit_report(ev)
-        assert 'ID 123' in await anext(responses)
+        response = await anext(responses)
+        assert 'ID 123' in response
+        assert await ev.send(response) == 'adapter result'
         await obj._report_reply_finished(ev)
         await obj._report_reply_finished(ev)
         assert await collect(responses) == []
+        assert ev.send is original_send
+        original_send.assert_awaited_once_with(response)
 
     asyncio.run(run())
     entries = [entry for entry in caplog.messages if entry.startswith('[战报耗时]')]
     assert [re.search(r'stage=(\S+)', line)[1] for line in entries] == [
-        '插件开始', '入库完成', '移交框架回复', '框架回复结束',
+        '插件开始', '入库完成', '移交框架回复', '开始平台发送', '平台发送返回', '框架回复结束',
     ]
     assert len({re.search(r'trace=(\S+)', line)[1] for line in entries}) == 1
     assert 'message_id=fixture-message' in entries[0]
     assert 'db_write_ms=' in entries[1] and 'report_id=123' in entries[1]
+    assert 'pre_send_ms=' in entries[3]
+    assert 'platform_send_ms=' in entries[4]
     assert 'reply_ms=' in entries[-1]
     assert all(text not in entry for entry in entries)
+
+
+def test_report_timing_restores_send_when_reply_is_closed_after_error(auto_report_setup, caplog):
+    obj, make_event = auto_report_setup
+    ev = make_event(report())
+    original_send = ev.send
+    original_send.side_effect = OSError('fixture error details')
+    caplog.set_level(logging.INFO, logger='test_plugin')
+
+    async def run():
+        responses = obj.auto_submit_report(ev)
+        response = await anext(responses)
+        try:
+            with pytest.raises(OSError, match='fixture error details'):
+                await ev.send(response)
+        finally:
+            await responses.aclose()
+        assert ev.send is original_send
+        assert ev.get_extra('battle_report.reply_timing') is None
+        original_send.assert_awaited_once_with(response)
+
+    asyncio.run(run())
+    entry = next(line for line in caplog.messages if 'stage=平台发送异常' in line)
+    assert 'platform_send_ms=' in entry and 'error_type=OSError' in entry
+    assert 'fixture error details' not in entry
 
 
 def test_lineup_timing_records_history_and_direct_send(plugin_module, tmp_path, caplog):

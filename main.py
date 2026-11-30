@@ -19,7 +19,7 @@ import json
 import re
 import time
 from collections import defaultdict, deque
-from contextlib import contextmanager
+from contextlib import aclosing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -200,10 +200,51 @@ class _ReportTiming:
         pending = (self, time.monotonic())
         event.set_extra(_REPORT_REPLY_TIMING, pending)
         try:
-            yield
+            with self._trace_platform_send(event, pending):
+                yield
         finally:
             if event.get_extra(_REPORT_REPLY_TIMING) is pending:
                 event.set_extra(_REPORT_REPLY_TIMING, None)
+
+    @contextmanager
+    def _trace_platform_send(self, event: AstrMessageEvent, pending):
+        attributes = getattr(event, "__dict__", None)
+        if self.platform != "aiocqhttp" or attributes is None:
+            yield
+            return
+
+        send = event.send
+        had_instance_send = "send" in attributes
+        instance_send = attributes.get("send")
+        _, reply_started_at = pending
+
+        async def timed_send(*args, **kwargs):
+            if event.get_extra(_REPORT_REPLY_TIMING) is not pending:
+                return await send(*args, **kwargs)
+            started_at = time.monotonic()
+            self.log("开始平台发送", pre_send_ms=f"{(started_at - reply_started_at) * 1000:.1f}")
+            try:
+                result = await send(*args, **kwargs)
+            except BaseException as exc:
+                self.log(
+                    "平台发送异常",
+                    platform_send_ms=f"{(time.monotonic() - started_at) * 1000:.1f}",
+                    error_type=type(exc).__name__,
+                )
+                raise
+            self.log("平台发送返回", platform_send_ms=f"{(time.monotonic() - started_at) * 1000:.1f}")
+            return result
+
+        # Instrument just this event while its reply goes through the framework.
+        attributes["send"] = timed_send
+        try:
+            yield
+        finally:
+            if attributes.get("send") is timed_send:
+                if had_instance_send:
+                    attributes["send"] = instance_send
+                else:
+                    del attributes["send"]
 
 
 def _review_scope(event) -> tuple[str, str] | None:
@@ -411,7 +452,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.39.4")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.39.5")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -2286,14 +2327,16 @@ class BattleReportPlugin(Star):
             return
         report = _single_report_text(event)
         if report is not None:
-            async for response in self._submit_report(event, automatic_report=report):
-                yield response
+            async with aclosing(self._submit_report(event, automatic_report=report)) as responses:
+                async for response in responses:
+                    yield response
 
     @filter.command("发送", alias={"/发送", "战报", "/战报"})
     async def submit_report(self, event: AstrMessageEvent):
         """提交战报（可一次粘贴多份，按『战队:』行拆分）"""
-        async for response in self._submit_report(event):
-            yield response
+        async with aclosing(self._submit_report(event)) as responses:
+            async for response in responses:
+                yield response
 
     async def _submit_report(self, event: AstrMessageEvent, *, automatic_report: str | None = None):
         operation = "自动入库" if automatic_report is not None else "发送"
