@@ -1,6 +1,6 @@
 # 战队对战战报插件 —— 需求文档（REQUIREMENTS.md）
 
-> 对应版本：`1.40.1`｜数据库 `SCHEMA_VERSION = 22`｜YGOPro 超先行补丁：2026-11-30
+> 对应版本：`1.40.2`｜数据库 `SCHEMA_VERSION = 22`｜YGOPro 超先行补丁：2026-11-30
 > 代码基准：本目录（`battle-report/`）当前工作区
 
 ---
@@ -396,6 +396,8 @@ main.py                    命令入口 / 权限 / 平台消息收发 / 编排
 **OneBot 写入前等待（v1.39.8）。** 活跃连接上首次写入等待达到 500 毫秒时，定时观察器从发送入口记录一次协程等待链。长等待链保留发送入口及前 20 层中的模块、函数、行号，以及末尾 12 层。只读取发送任务可见的协程帧信息。
 
 **Web 日期排序（v1.39.3）。** 本地战报及友谊明细按数据库比赛日期、战报编号升序分页。云端按比赛日期或备用发布日期、云端编号升序分页。友谊检查汇总按日期和对手升序，核对结果按表格显示的比赛日期升序分页，日期未知排在最后。
+
+**先行包下载进度（v1.40.2）。** 后台管理员通过 `GET comparison/management/superpre` 读取本次或最近一次更新的内存状态。用实际写入字节数计算进度，总大小取官网响应，缺失时显示已下载大小。备用源从零计数，缓存发布成功后显示完成，异常或任务取消更新状态。页签可见时每两秒查询，切换页签或账户后丢弃旧响应。查询无需数据库连接，重启后从空闲状态开始。
 
 | 输出形态 | 实现 | 触发条件 |
 |---|---|---|
@@ -899,7 +901,7 @@ year = now.year - 1 if month > now.month else now.year
 | **F-46** | 本地战报 Tab／勾选发送到 QQ | get_webui_local_reports / QQReportDispatch | 移除顶部介绍标题区并直接呈现功能Tab；本地默认首Tab、全部/友谊/踢馆分页、列表全文/直接复制、全宽等高/稳定滚动条、查询战队胜负筛选及容器外侧分页/滚动页码直跳、混合跨页勾选；自定义QQ或目标队指定管理员、预览确认、OneBot私聊合并转发、逐包回执/停止/受限重试 | M-01、M-02、M-09、M-10 | 本地 SELECT；report_dispatches 原子JSON；不改变 export_sent |
 | **F-47** | 自动独立战报管理入口 | standalone_web / scripts/export_report_webui.py / webui_standalone | 现有后台端口自动挂载/battle-report/，冷启／热安装／停用清理；原账号及2FA、401不重放；可选静态导出／Nginx | M-09、F-44、F-45、F-46 | 不新增端口／配置／账号；只公开6个静态资源 |
 | **F-52** | 原生呼叫回调按钮及群映射 | QueueCallbackHooks / _queue_call_all_callback / mapped_group | type1不发送指令或@，可信SDK接入、按显式双端群映射、一次互动回应、目标账号及权限复核，与手动命令共享冷却和新面板隐藏 | M-10、F-39、F-42、F-43 | 新配置official_queue_call_all_routes；复用OneBot JSONv1与官方JSONv2，无SQL迁移 |
-| **F-53** | `/更新先行包 [官网补丁链接]`、`/下载先行包` | `update_superpre` / `download_superpre` / `SuperPrePackages` | OneBot 超管确认开始后，插件先回复正在下载，再从萌卡 CDN 固定入口或版本化 HTTPS 下载链接流式拉取 `.ypk`，检查完整性并原子发布缓存。OneBot 群内分块传到 SnowLuma，收到群文件回执后记为已发。每群串行传输，同群当前内容去重，失败保留原缓存或允许重试，未确认先核对群文件 | M-01、M-03、M-10、F-42 | `superpre/state.json` 与按 SHA-256 命名的补丁缓存 |
+| **F-53** | `/更新先行包 [官网补丁链接]`、`/下载先行包`、后台「先行包」 | `update_superpre` / `download_superpre` / `SuperPrePackages` / `superpre_status` | OneBot 超管启动更新，插件先回复正在下载，再从萌卡 CDN 流式拉取 `.ypk` 并校验发布缓存。后台管理员可读取实时进度和结果。群内分块传到 SnowLuma，收到群文件回执后记为已发。同群串行并按补丁内容去重，失败保留原缓存或允许重试，未确认先核对群文件 | M-01、M-03、M-09、M-10、F-42 | `superpre/state.json` 与按 SHA-256 命名的补丁缓存，进度只存内存 |
 | **F-51** | 每日友谊胜场检查和日期更正 | friendly_audit / get_daily_friendly_counts / get_daily_friendly_reports / move_daily_friendly_report / ComparisonWebUI | 默认北京时间本月，按日期与对手统计双方各最多 3 胜。明细展示更正后的正文，按需查看提交原文。改期前检查目标日期双方预计胜场，保存时重新校验 | M-02、M-07、M-09、M-12、F-47、F-48 | 本地友谊 matches 比赛日期和指纹在同一事务更新 |
 | **F-50** | 一周会话与HTTPS访问 | WebAccounts / StandaloneFrontend / setup_report_https | 战队7天摘要会话跨重启恢复／持久撤销、管理员原Cookie及登录类型恢复、公网TLS保护、仅IP证书／代理配置生成 | M-10、F-47、F-48 | 原子JSON会话摘要；可选主机证书与Nginx配置，无schema变更 |
 | **F-49** | WebUI队伍／队员管理 | WebManagement / ComparisonWebUI / get_webui_teams / get_webui_members / get_webui_players | 仅核心后台身份，战队／管理员及群概览、管理员成员候选／可移除标签／单QQ手动兜底、角色资料／QQ与已有参赛ID绑定管理、搜索分页及并发修改检查 | M-02、M-03、M-10、F-48 | 复用team_admins/users/player_ids及原身份锁；无schema迁移 |
@@ -1443,7 +1445,7 @@ WHERE d.score_a = 0 AND d.score_b = 0 AND m.winner <> ''
 
 | 测试文件 | 覆盖 |
 |---|---|
-| `test_superpre.py` 与 `test_main.py` | 官方版本化链接和动态入口、下载失败保留缓存、重复下载与跨版本发送、同群并发、失败重试与群文件核实、OneBot 超管和群聊权限 |
+| `test_superpre.py`、`test_main.py` 与 `test_web_management.py` | 官方链接、流式字节进度和未知总大小、备用源与取消状态、失败保留缓存、同群去重与群文件核实、OneBot 超管和群聊权限、后台进度接口鉴权及数据库离线读取 |
 | `test_report_dispatch.py` | 模拟 OneBot：准备不发送、确认幂等、typed text/双空格、分包/多收件人、跳过成功/unknown、管理员复核、官方连接拒绝、账号校验、深拷贝/过期、重启不重放、取消和落盘失败 |
 | `test_friendly_audit.py` | 每日双方各3胜、3:3正常、反向对阵／大小写／跨群合并、日期和对手独立、全月汇总后分页、未知／不符记录提示和空月份 |
 | `test_report_archive_mysql.py` | 可选隔离 MySQL：同 ID 更新、旧库升级/重放、并发去重、整批失败回滚、不污染本地、本地场次分页/类型/战队 ID 范围；胜负SQL的COUNT/页码/类型组合、未知/无关队排除和网站胜负列 |

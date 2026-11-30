@@ -25,3 +25,8 @@ html{overflow-y:scroll;scrollbar-gutter:stable}body{padding-left:60px;padding-ri
 .report-card-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
 #original-report-dialog{width:min(780px,94vw)}
 #original-report-body{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.8 "SFMono-Regular",Consolas,"PingFang SC",monospace}
+.superpre-panel{border-top:1px solid var(--line);padding:20px 0 24px}
+.superpre-summary{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:8px 20px}
+#superpre-size{font-size:13px;font-variant-numeric:tabular-nums;color:var(--muted)}
+#superpre-progress{display:block;height:8px;margin:12px 0 0}
+.superpre-panel p{margin:12px 0 0;overflow-wrap:anywhere}

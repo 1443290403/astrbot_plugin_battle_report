@@ -40,6 +40,16 @@ class Patch:
     size: int
 
 
+@dataclass
+class DownloadProgress:
+    phase: str = "idle"
+    received_bytes: int = 0
+    total_bytes: int | None = None
+    attempt: int = 0
+    attempts: int = 0
+    message: str = ""
+
+
 def _official_archive(url: str) -> str:
     try:
         parsed = urlsplit(url)
@@ -63,7 +73,7 @@ def _check_archive(path: Path) -> None:
         raise SuperPreError("官网返回的补丁包无效或未下载完整。") from exc
 
 
-async def _download(client: httpx.AsyncClient, url: str, target: Path) -> Patch:
+async def _download(client: httpx.AsyncClient, url: str, target: Path, progress: DownloadProgress) -> Patch:
     for _ in range(6):
         name = _official_archive(url)
         async with client.stream("GET", url, headers={"Accept-Encoding": "identity"}) as response:
@@ -76,6 +86,8 @@ async def _download(client: httpx.AsyncClient, url: str, target: Path) -> Patch:
             length = response.headers.get("content-length")
             if length is not None and (not length.isdigit() or not 0 < int(length) <= _MAX_BYTES):
                 raise SuperPreError("官网返回的补丁大小无效或超过 4 GiB。")
+            progress.total_bytes = int(length) if length is not None else None
+            progress.phase = "downloading"
             digest = hashlib.sha256()
             size = 0
             with target.open("wb") as stream:
@@ -85,8 +97,10 @@ async def _download(client: httpx.AsyncClient, url: str, target: Path) -> Patch:
                         raise SuperPreError("补丁超过 4 GiB。")
                     digest.update(chunk)
                     stream.write(chunk)
-            if not size or length is not None and size != int(length):
+                    progress.received_bytes = size
+            if not size or progress.total_bytes is not None and size != progress.total_bytes:
                 raise SuperPreError("官网补丁未下载完整。")
+            progress.phase = "verifying"
             await asyncio.to_thread(_check_archive, target)
             checksum = digest.hexdigest()
             if not _VERSIONED_NAME.fullmatch(name):
@@ -161,6 +175,10 @@ class SuperPrePackages:
         self.state_path = root / "state.json"
         self.update_lock = asyncio.Lock()
         self.sending: dict[str, str] = {}
+        self._progress = DownloadProgress()
+
+    def download_status(self) -> dict:
+        return asdict(self._progress)
 
     def _state(self) -> dict:
         try:
@@ -213,17 +231,22 @@ class SuperPrePackages:
             _official_archive(official_url)
         urls = (official_url,) if official_url else LATEST_URLS
         async with self.update_lock:
-            if on_start is not None:
-                await on_start()
-            self.root.mkdir(parents=True, exist_ok=True)
-            fd, name = tempfile.mkstemp(prefix="patch-", suffix=".part", dir=self.root)
-            os.close(fd)
-            temporary = Path(name)
+            progress = self._progress = DownloadProgress(phase="preparing", attempt=1, attempts=len(urls))
+            temporary = None
             try:
+                if on_start is not None:
+                    await on_start()
+                self.root.mkdir(parents=True, exist_ok=True)
+                fd, name = tempfile.mkstemp(prefix="patch-", suffix=".part", dir=self.root)
+                temporary = Path(name)
+                os.close(fd)
+                progress.phase = "connecting"
                 async with httpx.AsyncClient(timeout=httpx.Timeout(30, connect=10)) as client:
-                    for url in urls:
+                    for attempt, url in enumerate(urls, start=1):
+                        if attempt > 1:
+                            progress = self._progress = DownloadProgress(phase="connecting", attempt=attempt, attempts=len(urls))
                         try:
-                            patch = await asyncio.wait_for(_download(client, url, temporary), 600)
+                            patch = await asyncio.wait_for(_download(client, url, temporary, progress), 600)
                             break
                         except (httpx.HTTPError, TimeoutError, SuperPreError) as exc:
                             error = exc
@@ -232,17 +255,32 @@ class SuperPrePackages:
                 state = self._state()
                 previous = self._latest(state)
                 if previous and previous.digest == patch.digest:
-                    return f"先行包已是当前版本（{previous.name}）。"
-                stem = patch.name.removesuffix(".ypk")
-                if previous and (previous.name == patch.name or previous.name.startswith(stem + "-")):
-                    patch = Patch(f"{stem}-{patch.digest[:16]}.ypk", patch.digest, patch.size)
-                os.replace(temporary, self._path(patch))
-                state["patch"] = asdict(patch)
-                _atomic_json(self.state_path, state)
-                self._discard_old_cache()
-                return f"✅ 已缓存先行包 {patch.name}（{patch.size / 1024**2:.1f} MiB）。群内可用 /下载先行包 获取。"
+                    reply = f"先行包已是当前版本（{previous.name}）。"
+                else:
+                    stem = patch.name.removesuffix(".ypk")
+                    if previous and (previous.name == patch.name or previous.name.startswith(stem + "-")):
+                        patch = Patch(f"{stem}-{patch.digest[:16]}.ypk", patch.digest, patch.size)
+                    os.replace(temporary, self._path(patch))
+                    state["patch"] = asdict(patch)
+                    _atomic_json(self.state_path, state)
+                    self._discard_old_cache()
+                    reply = f"✅ 已缓存先行包 {patch.name}（{patch.size / 1024**2:.1f} MiB）。群内可用 /下载先行包 获取。"
+                progress.phase = "completed"
+                progress.total_bytes = patch.size
+                progress.message = reply
+                return reply
+            except asyncio.CancelledError:
+                progress.phase = "cancelled"
+                raise
+            except SuperPreError as exc:
+                progress.phase, progress.message = "failed", str(exc)
+                raise
+            except Exception:
+                progress.phase, progress.message = "failed", "更新先行包失败，请检查服务器日志后重试。"
+                raise
             finally:
-                temporary.unlink(missing_ok=True)
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
 
     def _record(self, group: str, patch: Patch, status: str | None) -> None:
         state = self._state()

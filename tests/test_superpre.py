@@ -117,6 +117,9 @@ def test_invalid_or_unavailable_upstream_does_not_replace_cache(tmp_path, upstre
             upstream.update(status=status, body=body)
             with pytest.raises(superpre.SuperPreError, match="下载失败"):
                 await cache.update()
+            status = cache.download_status()
+            assert status['phase'] == 'failed' and status['attempt'] == status['attempts'] == 2
+            assert '下载失败' in status['message']
             assert cache.state_path.read_bytes() == before
             assert not list(tmp_path.glob("*.part"))
         calls = len(upstream["requests"])
@@ -142,6 +145,7 @@ def test_update_announces_before_download_and_skips_duplicate(tmp_path, upstream
         pending = asyncio.create_task(cache.update(on_start=announce))
         try:
             await asyncio.wait_for(started.wait(), 1)
+            assert cache.download_status()['phase'] == 'preparing'
             assert not upstream['requests']
             assert '正在更新' in await asyncio.wait_for(cache.update(on_start=announce), 1)
         finally:
@@ -149,6 +153,54 @@ def test_update_announces_before_download_and_skips_duplicate(tmp_path, upstream
             result = await pending
         assert '29.40.ypk' in result
         assert announcements == ['正在下载']
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('known_length, cancelled', [(True, False), (False, False), (True, True)])
+def test_streamed_download_progress(tmp_path, monkeypatch, known_length, cancelled):
+    async def run():
+        cache = superpre.SuperPrePackages(tmp_path)
+        payload = archive('first')
+        partial = asyncio.Event()
+        release = asyncio.Event()
+        first_chunk = 64
+
+        class PausedBody(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield payload[:first_chunk]
+                partial.set()
+                await release.wait()
+                yield payload[first_chunk:]
+
+        monkeypatch.setattr(superpre, '_CHUNK_BYTES', first_chunk)
+        headers = {'content-length': str(len(payload))} if known_length else {}
+        client = httpx.AsyncClient
+        transport = httpx.MockTransport(lambda req: httpx.Response(200, headers=headers, stream=PausedBody()))
+        monkeypatch.setattr(superpre.httpx, 'AsyncClient', lambda **kw: client(transport=transport, **kw))
+        assert cache.download_status()['phase'] == 'idle'
+        pending = asyncio.create_task(cache.update(superpre.LATEST_URLS[0]))
+        try:
+            await asyncio.wait_for(partial.wait(), 1)
+            assert cache.download_status() == dict(
+                phase='downloading', received_bytes=first_chunk, total_bytes=len(payload) if known_length else None,
+                attempt=1, attempts=1, message='',
+            )
+            if cancelled:
+                pending.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await pending
+                assert cache.download_status()['phase'] == 'cancelled'
+                assert not list(tmp_path.glob('*.part'))
+                return
+        finally:
+            release.set()
+            if not pending.cancelled():
+                await pending
+        completed = cache.download_status()
+        assert completed['phase'] == 'completed'
+        assert completed['received_bytes'] == completed['total_bytes'] == len(payload)
+        assert '已缓存' in completed['message']
 
     asyncio.run(run())
 

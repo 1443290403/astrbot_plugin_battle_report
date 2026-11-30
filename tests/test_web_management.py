@@ -3,6 +3,7 @@ import asyncio
 from unittest.mock import AsyncMock
 import pytest
 from test_team_webui import site,team_login,httpx
+from superpre import SuperPrePackages
 
 BASE='/api/plug/astrbot_plugin_battle_report/comparison/management/'
 TEAM='/battle-report/api/comparison/management/'
@@ -55,6 +56,35 @@ def test_core_management_reads_writes_and_automatic_password_accounts(site):
             assert (await client.post(BASE+'players',headers=MASTER,json=payload)).status_code==200
             assert site.db.set_webui_player_owner.await_args.args==('A队','示例 ID',None)
         await site.close()
+    asyncio.run(run())
+
+
+def test_superpre_status_requires_core_admin_and_works_without_db(site):
+    plugin = site.ui.plugin
+    plugin._superpre = SuperPrePackages(plugin.data_dir / 'superpre')
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=site.app), base_url='https://test') as client:
+            assert (await client.get(BASE + 'superpre')).status_code == 401
+            token = await team_login(site, client)
+            response = await client.get(TEAM + 'superpre', headers={'Authorization': 'Bearer ' + token})
+            assert response.status_code == 403
+            plugin.db_ready = False
+
+            async def announce():
+                active = await client.get(BASE + 'superpre', headers=MASTER)
+                assert active.status_code == 200
+                assert active.headers['Cache-Control'] == 'no-store'
+                assert active.json()['phase'] == 'preparing'
+                raise asyncio.CancelledError
+
+            idle = await client.get(BASE + 'superpre', headers=MASTER)
+            assert idle.status_code == 200 and idle.json()['phase'] == 'idle'
+            with pytest.raises(asyncio.CancelledError):
+                await plugin._superpre.update(on_start=announce)
+            assert (await client.get(BASE + 'superpre', headers=MASTER)).json()['phase'] == 'cancelled'
+        await site.close()
+
     asyncio.run(run())
 
 

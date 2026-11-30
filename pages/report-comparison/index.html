@@ -6,7 +6,7 @@
 </head>
 <body>
 <main>
-  <nav id="view-tabs" class="view-tabs" aria-label="战报页面"><button type="button" class="active" data-view="local" aria-pressed="true">本地战报</button><button type="button" data-view="comparison" aria-pressed="false">战报核对</button><button type="button" data-view="cloud" aria-pressed="false">云端战报</button><button type="button" data-view="audit" aria-pressed="false">友谊检查</button><button type="button" data-view="teams" data-master-only hidden aria-pressed="false">队伍管理</button><button type="button" data-view="members" data-master-only hidden aria-pressed="false">队员管理</button></nav>
+  <nav id="view-tabs" class="view-tabs" aria-label="战报页面"><button type="button" class="active" data-view="local" aria-pressed="true">本地战报</button><button type="button" data-view="comparison" aria-pressed="false">战报核对</button><button type="button" data-view="cloud" aria-pressed="false">云端战报</button><button type="button" data-view="audit" aria-pressed="false">友谊检查</button><button type="button" data-view="teams" data-master-only hidden aria-pressed="false">队伍管理</button><button type="button" data-view="members" data-master-only hidden aria-pressed="false">队员管理</button><button type="button" data-view="superpre" data-master-only hidden aria-pressed="false">先行包</button></nav>
   <section class="query-card" aria-labelledby="query-title">
     <div class="section-heading"><h2 id="query-title">筛选本地上传战报</h2><p id="query-description">包含本地上传的友谊和踢馆记录</p></div>
     <form id="query-form">
@@ -32,6 +32,15 @@
     <form id="management-search" class="management-toolbar"><label id="management-team-label" hidden>战队<input id="management-team" list="management-teams" maxlength="64" placeholder="选择或输入战队"><datalist id="management-teams"></datalist></label><label>搜索<input id="management-keyword" maxlength="64" placeholder="搜索战队名"></label><button type="submit" class="secondary" id="management-refresh">查询</button></form>
     <p id="management-notice" class="notice" role="status" hidden></p><p id="management-count" class="hint"></p><div id="management-records" class="management-records"></div><div id="management-empty" class="empty" hidden><h3>暂无记录</h3><p>可调整搜索条件或新增资料。</p></div>
     <div id="management-pagination" class="pagination" hidden><span id="management-page-label"></span><div><button id="management-prev" type="button" class="secondary">上一页</button><button id="management-next" type="button" class="secondary">下一页</button></div></div>
+  </section>
+  <section id="superpre-view" class="results" hidden aria-labelledby="superpre-title">
+    <div class="section-heading"><h2 id="superpre-title">先行包下载进度</h2></div>
+    <div class="superpre-panel">
+      <div class="superpre-summary"><strong id="superpre-status" role="status">正在读取下载状态</strong><span id="superpre-size"></span></div>
+      <progress id="superpre-progress" aria-labelledby="superpre-title" hidden></progress>
+      <p id="superpre-detail" class="hint" hidden></p>
+      <p id="superpre-error" class="notice" role="status" hidden></p>
+    </div>
   </section>
   <div class="report-layout">
   <nav class="page-rail page-rail-prev" aria-label="上一页"><div class="rail-controls"><button id="side-prev" class="side-page side-prev" type="button" title="上一页" aria-label="上一页" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button></div></nav>

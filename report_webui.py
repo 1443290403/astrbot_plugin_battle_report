@@ -449,6 +449,7 @@ class ComparisonWebUI:
                      ('dispatch/<batch_id>/cancel', self.dispatch_cancel, ['POST']),
                      ('accounts',self.accounts,['GET']),('accounts',self.account_sync,['POST']),
                      ('accounts/<account_id>',self.account_update,['POST']),
+                     ('management/superpre', self.superpre_status, ['GET']),
                      ('management/teams',self.management_teams,['GET']),('management/teams',self.management_team_save,['POST']),
                      ('management/members',self.management_members,['GET']),('management/members',self.management_member_save,['POST']),
                      ('management/players',self.management_players,['GET']),('management/players',self.management_player_save,['POST'])]
@@ -763,6 +764,15 @@ class ComparisonWebUI:
             self.require_master()
             return dict(accounts=self.require_auth().list_accounts())
         return await self.respond(handle)
+
+    async def superpre_status(self):
+        async def handle(request):
+            self.require_master()
+            return self.plugin._superpre.download_status()
+
+        response = await self.respond(handle)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
 
     async def management_teams(self):return await self.respond(self.management.teams)
     async def management_team_save(self):return await self.respond(self.management.team_save)

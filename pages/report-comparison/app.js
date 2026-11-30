@@ -12,6 +12,7 @@ let auditOffset=0,auditData,auditSequence=0,auditLoading=false;
 let auditDetailTarget=null,auditDetailOffset=0,auditDetailSequence=0,auditDetailLoading=false;
 let auditDateTarget=null;
 let originalSequence=0;
+let superpreSequence = 0, superpreTimer;
 const selection = new Map();
 let dispatchId = '', dispatchTimer, dispatchSequence = 0, dispatchRunning = false;
 const dispatchLabels={prepared:'待确认',running:'发送中',completed:'全部发送成功',partial:'部分未完成',interrupted:'已中断'};
@@ -255,7 +256,7 @@ function syncPageNumbers(state) {
   }
 }
 function syncSidePaging() {
-  if(['teams','members'].includes(view)){$('side-prev').disabled=true;$('side-next').disabled=true;$('page-numbers').hidden=true;return;}
+  if(['teams','members','superpre'].includes(view)){$('side-prev').disabled=true;$('side-next').disabled=true;$('page-numbers').hidden=true;return;}
   const state=pagingState(), {comparison,ready}=state, prefix = comparison ? '' : view==='audit'?'audit-':'library-';
   for (const direction of ['prev','next']) {
     const button = $(`side-${direction}`);
@@ -530,22 +531,102 @@ $('audit-date-dialog').addEventListener('cancel',event=>{
   if(!auditDateTarget?.pending)closeAuditDate();
 });
 
+function stopSuperprePolling() {
+  clearTimeout(superpreTimer);
+  superpreSequence++;
+}
+
+function resetSuperpre() {
+  stopSuperprePolling();
+  $('superpre-status').textContent = '正在读取下载状态';
+  $('superpre-size').textContent = '';
+  for (const id of ['superpre-progress', 'superpre-detail', 'superpre-error']) $(id).hidden = true;
+  for (const id of ['superpre-detail', 'superpre-error']) $(id).textContent = '';
+  $('superpre-progress').removeAttribute('value');
+}
+
+function formatBytes(bytes) {
+  for (const [unit, size] of [['GiB', 1024 ** 3], ['MiB', 1024 ** 2], ['KiB', 1024]]) {
+    if (bytes >= size) return `${(bytes / size).toFixed(1)} ${unit}`;
+  }
+  return `${bytes} B`;
+}
+
+function renderSuperpre(data) {
+  const phases = {idle:'暂无下载任务', preparing:'准备下载', connecting:'正在连接萌卡', downloading:'正在下载',
+    verifying:'校验补丁中', completed:'下载完成', failed:'更新失败', cancelled:'更新已中断'};
+  const status = phases[data.phase] || '下载状态未知';
+  if ($('superpre-status').textContent !== status) $('superpre-status').textContent = status;
+  const progress = $('superpre-progress');
+  progress.hidden = !['preparing', 'connecting', 'downloading', 'verifying', 'completed'].includes(data.phase);
+  const received = data.received_bytes, total = data.total_bytes;
+  let size = '';
+  if (total > 0) {
+    progress.max = total;
+    progress.value = received;
+    size = `${formatBytes(received)} / ${formatBytes(total)} · ${Math.min(100, Math.floor(received / total * 100))}%`;
+  } else {
+    progress.removeAttribute('value');
+    if (data.phase === 'downloading' || received > 0) size = `已下载 ${formatBytes(received)}`;
+  }
+  $('superpre-size').textContent = size;
+  let detail = data.message;
+  if (data.phase === 'idle') detail = '超级管理员执行 /更新先行包 后，进度会在这里自动刷新。';
+  if (!detail && data.attempt > 1) detail = `正在尝试备用下载源（${data.attempt} / ${data.attempts}）`;
+  $('superpre-detail').textContent = detail;
+  $('superpre-detail').hidden = !detail;
+}
+
+async function pollSuperpre(version = superpreSequence) {
+  const current = () => version === superpreSequence && view === 'superpre' && pageRole === 'master' && !document.hidden;
+  if (!current()) return;
+  try {
+    const data = await bridge.apiGet('comparison/management/superpre');
+    if (!current()) return;
+    $('superpre-error').hidden = true;
+    renderSuperpre(data);
+  } catch (error) {
+    if (!current()) return;
+    const notice = $('superpre-error');
+    const message = `暂时无法刷新下载进度。${error.message}`;
+    if (notice.textContent !== message) notice.textContent = message;
+    notice.hidden = false;
+  } finally {
+    if (current()) superpreTimer = setTimeout(() => pollSuperpre(version), 2000);
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (view !== 'superpre') return;
+  stopSuperprePolling();
+  if (!document.hidden) pollSuperpre();
+});
+
 function activateView(next) {
   const management=['teams','members'].includes(next);
-  if(management && pageRole!=='master')return;
+  const superpre = next === 'superpre';
+  if((management || superpre) && pageRole!=='master')return;
   if($('original-report-dialog').open)closeOriginalReport();
+  if (view === 'superpre') resetSuperpre();
   view=next;managementSequence++;managementOffset=0;auditSequence++;auditLoading=false;
   pickingExportRange = false;
   syncExportRange();
   if($('audit-detail').open)$('audit-detail').close();
   $('management-view').hidden=!management;
-  document.querySelector('.query-card').hidden=management || view==='audit';
+  $('superpre-view').hidden = !superpre;
+  document.querySelector('.query-card').hidden=management || superpre || view==='audit';
   $('audit-query').hidden=view!=='audit';$('audit-view').hidden=view!=='audit';
-  document.querySelector('.selection-bar').hidden=management || view==='audit';
-  document.querySelector('.report-layout').hidden=management;
-  document.querySelector('.footnote').hidden=management || view==='audit';
+  document.querySelector('.selection-bar').hidden=management || superpre || view==='audit';
+  document.querySelector('.report-layout').hidden=management || superpre;
+  document.querySelector('.footnote').hidden=management || superpre || view==='audit';
+  document.querySelectorAll('#view-tabs button').forEach(b=>{b.classList.toggle('active',b.dataset.view===view);b.setAttribute('aria-pressed',String(b.dataset.view===view));});
+  if (superpre) {
+    librarySequence++;
+    syncSidePaging();
+    pollSuperpre();
+    return;
+  }
   if(management){
-    document.querySelectorAll('#view-tabs button').forEach(b=>{b.classList.toggle('active',b.dataset.view===view);b.setAttribute('aria-pressed',String(b.dataset.view===view));});
     librarySequence++;$('management-keyword').value='';
     $('management-title').textContent=view==='teams'?'队伍管理':'队员管理';
     $('management-description').textContent=view==='teams'?'查看战队资料与绑定群，设置多名管理员。':'按战队管理角色、QQ号及已有参赛ID。';
@@ -556,7 +637,6 @@ function activateView(next) {
     loadManagement();syncSidePaging();return;
   }
  libraryOffset=0; librarySequence++;
-  document.querySelectorAll('#view-tabs button').forEach(b=>{b.classList.toggle('active',b.dataset.view===view);b.setAttribute('aria-pressed',String(b.dataset.view===view));});
   $('comparison-view').hidden=view!=='comparison'; $('library-view').hidden=!['local','cloud'].includes(view);
   if(view==='audit'){
     if(!$('audit-team').value)$('audit-team').value=$('team').value;
@@ -1079,6 +1159,8 @@ $('management-confirm-dialog').addEventListener('close',()=>{confirmPlayer=null;
 $('management-player-dialog').addEventListener('close',()=>{playerSequence++;playerTarget=null;$('management-player-records').replaceChildren();$('management-player-owned').textContent='';});
 function clearManagement(){
   clearAdminPicker();
+  resetSuperpre();
+  $('superpre-view').hidden = true;
   managementEpoch++;managementSequence++;playerSequence++;pageRole='';managementOffset=0;managementTotal=0;adminTarget=null;memberTarget=null;playerTarget=null;confirmPlayer=null;
   document.querySelectorAll('[data-master-only]').forEach(el=>{el.hidden=true;});
   for(const id of ['management-admin-dialog','management-member-dialog','management-player-dialog','management-confirm-dialog'])if($(id).open)$(id).close();

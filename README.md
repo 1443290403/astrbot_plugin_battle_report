@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.40.1-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.40.2-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -18,6 +18,7 @@
 ### YGOPro 超先行补丁
 
 - `/更新先行包` 由配置中的 `super_admin` 通过 SnowLuma / OneBot 执行。机器人先回复正在下载，再从萌卡 CDN 下载当前 `.ypk`，校验并缓存后回复结果。入口异常时，可使用 `/更新先行包 <官网补丁下载链接>` 指定对应版本。
+- 用 AstrBot 后台管理员账号打开战报页面的「先行包」页签，可查看服务器从萌卡下载的进度和结果。页签每两秒刷新，官网未提供总大小时显示已下载大小。
 - 群成员在 QQ 群发送 `/下载先行包`，机器人把服务器缓存上传到本群群文件。SnowLuma 需支持 `upload_file_stream` 与 `upload_group_file`。
 - 从旧版升级时，如果 OneBot 默认勾选仍是原始列表，会自动补入两条先行包指令。使用自定义权限且未开放相应指令的连接，会收到未开放提示。
 - 同群同一补丁只上传一次，传输中的重复调用会提示等待。更新失败时继续提供已有缓存，上传明确失败后可以重试，结果未确认时再次调用会先核对群文件。群内上传记录随插件数据目录保存。
@@ -509,7 +510,7 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[下载 v1.40.1 安装包](https://github.com/1443290403/astrbot_plugin_battle_report/raw/refs/heads/install-packages/astrbot_plugin_battle_report-1.40.1.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[下载 v1.40.2 安装包](https://github.com/1443290403/astrbot_plugin_battle_report/raw/refs/heads/install-packages/astrbot_plugin_battle_report-1.40.2.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
@@ -557,6 +558,10 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.40.2
+
+- 战报后台新增「先行包」页签，显示下载大小、进度和校验、完成或失败状态。
 
 ### v1.40.1
 
