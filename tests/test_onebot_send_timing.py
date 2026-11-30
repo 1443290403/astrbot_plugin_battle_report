@@ -84,3 +84,47 @@ def test_probe_records_overdue_loop_tick_and_restores_socket_after_error(monkeyp
         assert "fixture" not in str(logs)
 
     asyncio.run(run())
+
+
+def test_slow_probe_names_suspended_coroutine_without_logging_payload(monkeypatch):
+    monkeypatch.setattr(timing, "_PROBE_INTERVAL", 0.005)
+    monkeypatch.setattr(timing, "_AWAIT_CHAIN_AFTER", 0.01)
+
+    async def run():
+        release = asyncio.Event()
+        sampled = asyncio.Event()
+        entries = []
+
+        def log(stage, **fields):
+            entries.append((stage, fields))
+            if stage == "OneBot写入前等待":
+                sampled.set()
+
+        async def simulated_delay():
+            await release.wait()
+
+        async def write(_):
+            return "written"
+
+        socket = SimpleNamespace(send=write)
+        event = SimpleNamespace(bot=SimpleNamespace(_wsr_api_clients={"10001": socket}))
+
+        async def adapter():
+            with timing.observe_onebot_send(event, log):
+                await simulated_delay()
+                return await socket.send("fixture payload")
+
+        task = asyncio.create_task(adapter())
+        try:
+            await asyncio.wait_for(sampled.wait(), timeout=1)
+        finally:
+            release.set()
+            assert await task == "written"
+        assert [stage for stage, _ in entries] == [
+            "OneBot写入前等待", "OneBot写入开始", "OneBot写入返回",
+        ]
+        chain = entries[0][1]["await_chain"]
+        assert ".adapter:" in chain and ".simulated_delay:" in chain and "asyncio.locks.wait:" in chain
+        assert "fixture payload" not in str(entries)
+
+    asyncio.run(run())

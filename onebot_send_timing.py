@@ -1,15 +1,34 @@
 """Observe a reply's reverse WebSocket write and event-loop scheduling."""
 
 import asyncio
+from collections import deque
 from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from types import CoroutineType, GeneratorType
 
 
 _ACTIVE_WRITE = ContextVar("battle_report_onebot_write", default=None)
 _SOCKET_HOOK = "_battle_report_send_timing"
 _MISSING = object()
 _PROBE_INTERVAL = 0.1
+_AWAIT_CHAIN_AFTER = 0.5
+
+
+def _await_chain(task):
+    frames = deque(maxlen=12)
+    current = task.get_coro()
+    for _ in range(64):
+        if isinstance(current, CoroutineType):
+            frame, current = current.cr_frame, current.cr_await
+        elif isinstance(current, GeneratorType):
+            frame, current = current.gi_frame, current.gi_yieldfrom
+        else:
+            break
+        if frame is not None:
+            module = frame.f_globals.get("__name__", "unknown")
+            frames.append(f"{module}.{frame.f_code.co_name}:{frame.f_lineno}")
+    return ">".join(frames)
 
 
 class _SendObservation:
@@ -18,6 +37,7 @@ class _SendObservation:
         self.loop = asyncio.get_running_loop()
         self.started_at = self.loop.time()
         self.write_returned_at = None
+        self.waiting_task = None
         self.loop_lag = 0.0
         self.active = True
         self._schedule(self.started_at)
@@ -30,8 +50,14 @@ class _SendObservation:
         now = self.loop.time()
         self.loop_lag = max(self.loop_lag, now - self.deadline)
         self._schedule(now)
+        if self.waiting_task is not None and now - self.started_at >= _AWAIT_CHAIN_AFTER:
+            chain = _await_chain(self.waiting_task)
+            self.waiting_task = None
+            if chain:
+                self.log("OneBot写入前等待", wait_ms=f"{(now - self.started_at) * 1000:.1f}", await_chain=chain)
 
     async def write(self, send, *args, **kwargs):
+        self.waiting_task = None
         self.log("OneBot写入开始", ws_before_write_ms=f"{(self.loop.time() - self.started_at) * 1000:.1f}")
         started_at = self.loop.time()
         try:
@@ -48,6 +74,7 @@ class _SendObservation:
 
     def close(self):
         self.active = False
+        self.waiting_task = None
         self.handle.cancel()
         # Include a callback that became overdue without the task yielding again.
         self.finished_at = self.loop.time()
@@ -117,6 +144,7 @@ def observe_onebot_send(event, log):
             hook = _SocketHook(socket, attributes)
         hook.users += 1
         token = _ACTIVE_WRITE.set((hook, observation))
+        observation.waiting_task = asyncio.current_task()
         try:
             yield observation
         finally:
