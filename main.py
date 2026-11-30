@@ -38,6 +38,7 @@ from .official_queue import group_nickname as queue_group_nickname
 from .official_queue import require_receipt as require_queue_receipt
 from .onebot_call_all import OneBotCallAll
 from .onebot_send_timing import observe_onebot_send
+from .superpre import SuperPreError, SuperPrePackages
 from .queue_callback import QueueCallbackHooks, callback_identity, mapped_group, field as callback_field
 from .command_args import parse_command_args, parse_managed_ids, single_name
 from .command_guard import command_candidates, is_command_message, message_text as command_message_text
@@ -471,7 +472,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.39.9")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.40.0")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -492,6 +493,7 @@ class BattleReportPlugin(Star):
             logger.warning(f"get_data_dir 失败，使用兜底目录: {e}")
             self.data_dir = Path("data/plugin_data/battle_report")
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        self._superpre = SuperPrePackages(self.data_dir / "superpre")
         self._install_platform_permissions()
         self._comparison_webui = None
         self._standalone_frontend = None
@@ -523,6 +525,54 @@ class BattleReportPlugin(Star):
     @property
     def _debug_enabled(self) -> bool:
         return self.config.get("debug_mode") is True
+
+    @filter.command("更新先行包", alias={"/更新先行包"})
+    async def update_superpre(self, event: AstrMessageEvent):
+        """由 OneBot 超级管理员从萌卡 CDN 更新当前超先行补丁。"""
+        if event.get_platform_name() != "aiocqhttp" or not await self._is_super_admin(event):
+            yield event.plain_result("只有超级管理员可以更新先行包。")
+            return
+        url = _strip_command(event.get_message_str(), ("/更新先行包", "更新先行包"))
+        try:
+            reply = await self._superpre.update(url or None)
+        except SuperPreError as exc:
+            if exc.__cause__:
+                logger.warning("超先行补丁更新失败：%s", type(exc.__cause__).__name__)
+            reply = str(exc)
+        except Exception:
+            logger.exception("先行包缓存更新失败")
+            reply = "更新先行包失败，请检查服务器日志后重试。"
+        yield event.plain_result(reply)
+
+    @filter.command("下载先行包", alias={"/下载先行包"})
+    async def download_superpre(self, event: AstrMessageEvent):
+        """把服务器缓存的超先行补丁发到当前 QQ 群的群文件。"""
+        group = str(event.get_group_id() or "")
+        if not group.isascii() or not group.isdigit() or int(group) <= 0:
+            yield event.plain_result("请在 QQ 群内使用 /下载先行包。")
+            return
+        bot = getattr(event, "bot", None)
+        if event.get_platform_name() != "aiocqhttp" or bot is None:
+            yield event.plain_result("请使用 SnowLuma / OneBot 机器人上传群文件。")
+            return
+        if error := await self._check_enabled(event):
+            yield event.plain_result(error)
+            return
+        self_id = event.get_self_id()
+
+        async def call(action, **params):
+            return await bot.call_action(action, self_id=self_id, **params)
+
+        try:
+            reply = await self._superpre.send_to_group(str(int(group)), call)
+        except SuperPreError as exc:
+            if exc.__cause__:
+                logger.warning("先行包上传失败：%s", type(exc.__cause__).__name__)
+            reply = str(exc)
+        except Exception:
+            logger.exception("先行包群文件发送失败")
+            reply = "下载先行包失败，请检查服务器日志后重试。"
+        yield event.plain_result(reply)
 
     @filter.on_astrbot_loaded()
     async def report_frontend_loaded(self):

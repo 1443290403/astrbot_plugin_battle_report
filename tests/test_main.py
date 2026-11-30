@@ -162,6 +162,41 @@ async def collect(generator):
     return [value async for value in generator]
 
 
+def test_superpre_commands_enforce_admin_and_group_scope(plugin_module, tmp_path):
+    obj = plugin(plugin_module, tmp_path)
+    url = 'https://cdnyuzu-01.moecube.com/ygopro-super-pre/archive/ygopro-super-pre-29.40.ypk'
+    obj._superpre = SimpleNamespace(update=AsyncMock(return_value='缓存成功'))
+    admin = event('/更新先行包 ' + url, group='', admin=True)
+    admin.get_platform_name = lambda: 'aiocqhttp'
+    admin.get_self_id = lambda: '20002'
+
+    async def run():
+        assert '只有超级管理员' in (await collect(obj.update_superpre(admin)))[0]
+        obj._superpre.update.assert_not_awaited()
+        obj.config['super_admin'] = '10001'
+        assert await collect(obj.update_superpre(admin)) == ['缓存成功']
+        obj._superpre.update.assert_awaited_once_with(url)
+
+        async def send_to_group(group, onebot_call):
+            assert group == '100'
+            await onebot_call('upload_group_file', group_id=100, file='/staged/patch.ypk')
+            return '上传成功'
+
+        obj._superpre.send_to_group = AsyncMock(side_effect=send_to_group)
+        assert 'QQ 群内' in (await collect(obj.download_superpre(admin)))[0]
+        obj._superpre.send_to_group.assert_not_awaited()
+        member = event('/下载先行包')
+        member.get_sender_id = lambda: '90001'
+        member.get_platform_name = admin.get_platform_name
+        member.get_self_id = admin.get_self_id
+        assert await collect(obj.download_superpre(member)) == ['上传成功']
+        member.bot.call_action.assert_awaited_once_with(
+            'upload_group_file', self_id='20002', group_id=100, file='/staged/patch.ypk',
+        )
+
+    asyncio.run(run())
+
+
 AUTO_RECORD_DRAFT = (
     '战队: KC VS DYG\n时间: 2026.11.28\n规则: 2/3【KOF】\n地点: 100\n'
     '------第一轮------\n红莲(替)  0:0  红莲\n示例 玩家  0:0  鸽子\n'

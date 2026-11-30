@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.39.9-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.40.0-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -14,6 +14,12 @@
 ## 🎴 核心功能
 
 机器人的固定回复使用**猫娘口吻**（中等浓度：句尾「喵」/「喵～」，关键回执配一个颜文字）。语气只加在**叙述句**上——表格表头、面板标签、命令语法、战报模板与逐场数据行保持原样，方便直接复制使用。AI 点评使用插件统一人格自由发挥，插件不强制猫娘口吻。
+
+### YGOPro 超先行补丁
+
+- `/更新先行包` 由配置中的 `super_admin` 通过 SnowLuma / OneBot 执行。插件从萌卡 CDN 的固定入口下载当前 `.ypk`，校验完成后缓存到服务器。入口异常时，可使用 `/更新先行包 <官网补丁下载链接>` 指定对应版本。
+- 群成员在 QQ 群发送 `/下载先行包`，机器人把服务器缓存上传到本群群文件。SnowLuma 需支持 `upload_file_stream` 与 `upload_group_file`。使用「仅开放勾选指令」的连接需勾选对应指令。
+- 同群同一补丁只上传一次，传输中的重复调用会提示等待。更新失败时继续提供已有缓存，上传明确失败后可以重试，结果未确认时再次调用会先核对群文件。群内上传记录随插件数据目录保存。
 
 ### 📋 排表 (/排表)
 - 按 `队伍名: 成员1 成员2` 提供名单，随机配对生成第一轮战报模板
@@ -502,7 +508,7 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[下载 v1.39.9 安装包](https://github.com/1443290403/astrbot_plugin_battle_report/raw/refs/heads/install-packages/astrbot_plugin_battle_report-1.39.9.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[下载 v1.40.0 安装包](https://github.com/1443290403/astrbot_plugin_battle_report/raw/refs/heads/install-packages/astrbot_plugin_battle_report-1.40.0.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
@@ -545,10 +551,15 @@ a队踢馆b队
 
 - aiomysql（MySQL 异步驱动）
 - Pillow（排行表格图、胜率走势图）
+- HTTPX（超先行补丁流式下载）
 
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.40.0
+
+- 新增 `/更新先行包` 和 `/下载先行包`，支持缓存萌卡超先行补丁、上传到 QQ 群文件、按群和补丁内容去重以及失败后重试。
 
 ### v1.39.9
 
