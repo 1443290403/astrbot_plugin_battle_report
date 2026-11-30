@@ -163,13 +163,15 @@ QUEUE_COMMANDS = {
     '等车ID': '等车ID', '等车帮助': '等车帮助', '呼叫全体': '呼叫全体',
 }
 OFFICIAL_PLATFORMS = {'qq_official', 'qq_official_webhook'}
-ONEBOT_ONLY = {'确认关联', '解除官方关联', '申请审批', '申请列表', '刷新申请', '导出群成员', '战报登录', '自动记录', '更新先行包', '下载先行包'}
+SUPERPRE_COMMANDS = frozenset({'更新先行包', '下载先行包'})
+ONEBOT_ONLY = {'确认关联', '解除官方关联', '申请审批', '申请列表', '刷新申请', '导出群成员', '战报登录', '自动记录', *SUPERPRE_COMMANDS}
 COMMANDS = tuple(dict.fromkeys([*HANDLER_COMMANDS.values(), *QUEUE_COMMANDS.values()]))
 DEFAULT_COMMANDS = {
     'qq_official': tuple(c for c in dict.fromkeys(QUEUE_COMMANDS.values()) if c != '呼叫全体'),
     'aiocqhttp': tuple(c for c in COMMANDS if c not in QUEUE_COMMANDS.values() or c == '呼叫全体'),
     'other': tuple(c for c in COMMANDS if c not in QUEUE_COMMANDS.values() and c not in ONEBOT_ONLY),
 }
+LEGACY_ONEBOT_DEFAULTS = tuple(command for command in DEFAULT_COMMANDS['aiocqhttp'] if command not in SUPERPRE_COMMANDS)
 
 
 def handler_command(handler):

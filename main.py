@@ -472,7 +472,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.40.0")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.40.1")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -494,6 +494,7 @@ class BattleReportPlugin(Star):
             self.data_dir = Path("data/plugin_data/battle_report")
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self._superpre = SuperPrePackages(self.data_dir / "superpre")
+        self._migrate_superpre_defaults()
         self._install_platform_permissions()
         self._comparison_webui = None
         self._standalone_frontend = None
@@ -526,15 +527,49 @@ class BattleReportPlugin(Star):
     def _debug_enabled(self) -> bool:
         return self.config.get("debug_mode") is True
 
+    def _migrate_superpre_defaults(self):
+        """给升级前保存过原始默认配置的 OneBot 补上先行包指令。"""
+        save = getattr(self.config, "save_config", None)
+        if not callable(save):
+            return
+        marker = self.data_dir / ".superpre-defaults-v1"
+        try:
+            if marker.exists():
+                return
+            defaults = self.config.get("platform_command_defaults")
+            onebot = defaults.get("aiocqhttp") if isinstance(defaults, dict) else None
+            if isinstance(onebot, dict) and onebot.get("mode") == "仅开放勾选指令":
+                allowed = onebot.get("allowed_commands")
+                if allowed == list(platform_policy.LEGACY_ONEBOT_DEFAULTS):
+                    onebot["allowed_commands"] = list(platform_policy.DEFAULT_COMMANDS["aiocqhttp"])
+                    try:
+                        save()
+                    except Exception:
+                        onebot["allowed_commands"] = allowed
+                        raise
+            marker.touch()
+        except Exception:
+            logger.exception("同步旧版 OneBot 默认先行包权限失败")
+
     @filter.command("更新先行包", alias={"/更新先行包"})
     async def update_superpre(self, event: AstrMessageEvent):
         """由 OneBot 超级管理员从萌卡 CDN 更新当前超先行补丁。"""
         if event.get_platform_name() != "aiocqhttp" or not await self._is_super_admin(event):
             yield event.plain_result("只有超级管理员可以更新先行包。")
             return
+        if not self._command_allowed(event, "更新先行包"):
+            yield event.plain_result("当前 OneBot 连接未开放 /更新先行包，请在战报插件配置中开启。")
+            return
         url = _strip_command(event.get_message_str(), ("/更新先行包", "更新先行包"))
+
+        async def announce():
+            try:
+                await asyncio.wait_for(event.send(event.plain_result("正在从萌卡下载先行包，完成后会回复。")), 5)
+            except Exception as exc:
+                logger.warning("先行包开始回执发送失败：%s", type(exc).__name__)
+
         try:
-            reply = await self._superpre.update(url or None)
+            reply = await self._superpre.update(url or None, on_start=announce)
         except SuperPreError as exc:
             if exc.__cause__:
                 logger.warning("超先行补丁更新失败：%s", type(exc.__cause__).__name__)
@@ -554,6 +589,9 @@ class BattleReportPlugin(Star):
         bot = getattr(event, "bot", None)
         if event.get_platform_name() != "aiocqhttp" or bot is None:
             yield event.plain_result("请使用 SnowLuma / OneBot 机器人上传群文件。")
+            return
+        if not self._command_allowed(event, "下载先行包"):
+            yield event.plain_result("当前 OneBot 连接未开放 /下载先行包，请在战报插件配置中开启。")
             return
         if error := await self._check_enabled(event):
             yield event.plain_result(error)
@@ -632,6 +670,12 @@ class BattleReportPlugin(Star):
         platform_id = str(getattr(event, 'get_platform_id', lambda: '')() or '')
         return platform_policy.command_allowed(self.config, platform, platform_id, command)
 
+    def _accept_command_handler(self, event, command):
+        # 先行包处理器在 OneBot 上自行检查权限，以便回复未开放提示。
+        if command in platform_policy.SUPERPRE_COMMANDS and getattr(event, "get_platform_name", lambda: "")() == "aiocqhttp":
+            return True
+        return self._command_allowed(event, command)
+
     def _install_platform_permissions(self):
         from astrbot.core.star.star_handler import EventType, star_handlers_registry
         for handler in star_handlers_registry.get_handlers_by_module_name(__name__):
@@ -645,7 +689,7 @@ class BattleReportPlugin(Star):
             for handler_filter in filters:
                 if isinstance(handler_filter, AutoScoreFilter):
                     handler_filter.enabled_groups = self._auto_record_groups
-            filters.insert(0, PlatformCommandPermissionFilter(command, self._command_allowed))
+            filters.insert(0, PlatformCommandPermissionFilter(command, self._accept_command_handler))
 
     def _filter_platform_handlers(self, event):
         handlers = event.get_extra('activated_handlers')
@@ -658,7 +702,7 @@ class BattleReportPlugin(Star):
 
         def keep(handler):
             return (not own(handler) or getattr(handler, 'handler_name', '') == 'official_queue_cmd'
-                    or self._command_allowed(event, platform_policy.handler_command(handler)))
+                    or self._accept_command_handler(event, platform_policy.handler_command(handler)))
 
         # 当前入口必须留在原位，避免 StarRequestSubStage 的迭代下标跳过下一项。
         handlers[:] = [handler for handler in handlers if keep(handler)]

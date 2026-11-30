@@ -1,6 +1,6 @@
 # 战队对战战报插件 —— 需求文档（REQUIREMENTS.md）
 
-> 对应版本：`1.40.0`｜数据库 `SCHEMA_VERSION = 22`｜YGOPro 超先行补丁：2026-11-30
+> 对应版本：`1.40.1`｜数据库 `SCHEMA_VERSION = 22`｜YGOPro 超先行补丁：2026-11-30
 > 代码基准：本目录（`battle-report/`）当前工作区
 
 ---
@@ -481,6 +481,8 @@ QQ官方文档type=2按钮强制插入@bot data，reply控制引用，无不@参
 
 构造时只对本模块 AdapterMessageEvent 处理器，在原过滤器之前插入 PlatformCommandPermissionFilter；通过 get_handlers_by_module_name 包含暂时禁用的处理器，重装时先移除旧标记过滤器。允许回调绑定当前实例并实时读取配置，拒绝先于参数解析，不调用DB或网络，不重排/修改其他插件。分流器自身不受单指令过滤，继续禁止默认LLM并防御性过滤本插件不允许的处理器；官方端已允许业务处理器不得再被固定白名单剔除。队列命令入口另外按归一动作校验；lineup_tool 共用排表权限，不能绕过。
 
+OneBot 的两条先行包指令由处理器校验配置权限，未开放时回复提示。升级时仅为与旧版原始列表完全相同的 OneBot 默认勾选补上两条指令，以数据目录标记记录一次性升级。
+
 等车除呼叫全体外仅官方；原QQ确认/解除、申请监听及列表/刷新、群成员导出保留OneBot能力限制，不被全部开放覆盖。开放不替代原有身份关联、超管/战队管理员、DB、群禁用、战队绑定或群属性要求。不迁移DB/队列，不删除或重计已有队列，不改普通聊天和其他插件权限。
 
 **QQ 群命令隔离（v1.26.6）：** 两个 QQ 接入的官方端范围保留；aiocqhttp 群消息以原始顶层 Plain 拼接的文字判断命令意图，兼容 wake_prefix 剥掉斜杠，不读取 Reply 内被引用的指令，不改原文/消息链。以 `/` 开头均视为命令；裸形式通过全局注册表 AdapterMessageEvent/only_activated=False 的 CommandFilter/CommandGroupFilter.get_complete_command_names 识别名称、别名和父组，规范空白后按完整词边界匹配。动态重载后即时读取，不调用第三方 filter、不校验参数/权限、不污染 parsed_params。未知裸自定义指令无法可靠识别，需加 `/`。
@@ -897,7 +899,7 @@ year = now.year - 1 if month > now.month else now.year
 | **F-46** | 本地战报 Tab／勾选发送到 QQ | get_webui_local_reports / QQReportDispatch | 移除顶部介绍标题区并直接呈现功能Tab；本地默认首Tab、全部/友谊/踢馆分页、列表全文/直接复制、全宽等高/稳定滚动条、查询战队胜负筛选及容器外侧分页/滚动页码直跳、混合跨页勾选；自定义QQ或目标队指定管理员、预览确认、OneBot私聊合并转发、逐包回执/停止/受限重试 | M-01、M-02、M-09、M-10 | 本地 SELECT；report_dispatches 原子JSON；不改变 export_sent |
 | **F-47** | 自动独立战报管理入口 | standalone_web / scripts/export_report_webui.py / webui_standalone | 现有后台端口自动挂载/battle-report/，冷启／热安装／停用清理；原账号及2FA、401不重放；可选静态导出／Nginx | M-09、F-44、F-45、F-46 | 不新增端口／配置／账号；只公开6个静态资源 |
 | **F-52** | 原生呼叫回调按钮及群映射 | QueueCallbackHooks / _queue_call_all_callback / mapped_group | type1不发送指令或@，可信SDK接入、按显式双端群映射、一次互动回应、目标账号及权限复核，与手动命令共享冷却和新面板隐藏 | M-10、F-39、F-42、F-43 | 新配置official_queue_call_all_routes；复用OneBot JSONv1与官方JSONv2，无SQL迁移 |
-| **F-53** | `/更新先行包 [官网补丁链接]`、`/下载先行包` | `update_superpre` / `download_superpre` / `SuperPrePackages` | OneBot 超管从萌卡 CDN 的固定入口或版本化 HTTPS 下载链接流式拉取 `.ypk`，检查完整性并原子发布缓存。OneBot 群内分块传到 SnowLuma，收到群文件回执后记为已发。每群串行传输，同群当前内容去重，失败保留原缓存或允许重试，未确认先核对群文件 | M-01、M-03、M-10、F-42 | `superpre/state.json` 与按 SHA-256 命名的补丁缓存 |
+| **F-53** | `/更新先行包 [官网补丁链接]`、`/下载先行包` | `update_superpre` / `download_superpre` / `SuperPrePackages` | OneBot 超管确认开始后，插件先回复正在下载，再从萌卡 CDN 固定入口或版本化 HTTPS 下载链接流式拉取 `.ypk`，检查完整性并原子发布缓存。OneBot 群内分块传到 SnowLuma，收到群文件回执后记为已发。每群串行传输，同群当前内容去重，失败保留原缓存或允许重试，未确认先核对群文件 | M-01、M-03、M-10、F-42 | `superpre/state.json` 与按 SHA-256 命名的补丁缓存 |
 | **F-51** | 每日友谊胜场检查和日期更正 | friendly_audit / get_daily_friendly_counts / get_daily_friendly_reports / move_daily_friendly_report / ComparisonWebUI | 默认北京时间本月，按日期与对手统计双方各最多 3 胜。明细展示更正后的正文，按需查看提交原文。改期前检查目标日期双方预计胜场，保存时重新校验 | M-02、M-07、M-09、M-12、F-47、F-48 | 本地友谊 matches 比赛日期和指纹在同一事务更新 |
 | **F-50** | 一周会话与HTTPS访问 | WebAccounts / StandaloneFrontend / setup_report_https | 战队7天摘要会话跨重启恢复／持久撤销、管理员原Cookie及登录类型恢复、公网TLS保护、仅IP证书／代理配置生成 | M-10、F-47、F-48 | 原子JSON会话摘要；可选主机证书与Nginx配置，无schema变更 |
 | **F-49** | WebUI队伍／队员管理 | WebManagement / ComparisonWebUI / get_webui_teams / get_webui_members / get_webui_players | 仅核心后台身份，战队／管理员及群概览、管理员成员候选／可移除标签／单QQ手动兜底、角色资料／QQ与已有参赛ID绑定管理、搜索分页及并发修改检查 | M-02、M-03、M-10、F-48 | 复用team_admins/users/player_ids及原身份锁；无schema迁移 |

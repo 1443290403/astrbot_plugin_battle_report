@@ -127,6 +127,32 @@ def test_invalid_or_unavailable_upstream_does_not_replace_cache(tmp_path, upstre
     asyncio.run(run())
 
 
+def test_update_announces_before_download_and_skips_duplicate(tmp_path, upstream):
+    async def run():
+        cache = superpre.SuperPrePackages(tmp_path)
+        started = asyncio.Event()
+        continue_update = asyncio.Event()
+        announcements = []
+
+        async def announce():
+            announcements.append('正在下载')
+            started.set()
+            await continue_update.wait()
+
+        pending = asyncio.create_task(cache.update(on_start=announce))
+        try:
+            await asyncio.wait_for(started.wait(), 1)
+            assert not upstream['requests']
+            assert '正在更新' in await asyncio.wait_for(cache.update(on_start=announce), 1)
+        finally:
+            continue_update.set()
+            result = await pending
+        assert '29.40.ypk' in result
+        assert announcements == ['正在下载']
+
+    asyncio.run(run())
+
+
 def test_one_group_upload_during_cache_update_keeps_original_snapshot(tmp_path, upstream):
     async def run():
         cache = superpre.SuperPrePackages(tmp_path)

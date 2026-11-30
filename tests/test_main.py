@@ -165,17 +165,30 @@ async def collect(generator):
 def test_superpre_commands_enforce_admin_and_group_scope(plugin_module, tmp_path):
     obj = plugin(plugin_module, tmp_path)
     url = 'https://cdnyuzu-01.moecube.com/ygopro-super-pre/archive/ygopro-super-pre-29.40.ypk'
-    obj._superpre = SimpleNamespace(update=AsyncMock(return_value='缓存成功'))
     admin = event('/更新先行包 ' + url, group='', admin=True)
     admin.get_platform_name = lambda: 'aiocqhttp'
     admin.get_self_id = lambda: '20002'
 
+    async def update(official_url, *, on_start):
+        assert official_url == url
+        await on_start()
+        admin.send.assert_awaited_once_with('正在从萌卡下载先行包，完成后会回复。')
+        return '缓存成功'
+
+    obj._superpre = SimpleNamespace(update=AsyncMock(side_effect=update))
+
     async def run():
         assert '只有超级管理员' in (await collect(obj.update_superpre(admin)))[0]
+        admin.send.assert_not_awaited()
         obj._superpre.update.assert_not_awaited()
         obj.config['super_admin'] = '10001'
+        set_platform_commands(obj, admin, [], '全部屏蔽')
+        assert '未开放 /更新先行包' in (await collect(obj.update_superpre(admin)))[0]
+        admin.send.assert_not_awaited()
+        obj._superpre.update.assert_not_awaited()
+        set_platform_commands(obj, admin, ['更新先行包'])
         assert await collect(obj.update_superpre(admin)) == ['缓存成功']
-        obj._superpre.update.assert_awaited_once_with(url)
+        obj._superpre.update.assert_awaited_once()
 
         async def send_to_group(group, onebot_call):
             assert group == '100'
@@ -189,12 +202,46 @@ def test_superpre_commands_enforce_admin_and_group_scope(plugin_module, tmp_path
         member.get_sender_id = lambda: '90001'
         member.get_platform_name = admin.get_platform_name
         member.get_self_id = admin.get_self_id
+        set_platform_commands(obj, member, ['更新先行包'])
+        assert '未开放 /下载先行包' in (await collect(obj.download_superpre(member)))[0]
+        obj._superpre.send_to_group.assert_not_awaited()
+        set_platform_commands(obj, member, ['下载先行包'])
         assert await collect(obj.download_superpre(member)) == ['上传成功']
         member.bot.call_action.assert_awaited_once_with(
             'upload_group_file', self_id='20002', group_id=100, file='/staged/patch.ypk',
         )
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize('old_default', [True, False])
+def test_migrates_only_unmodified_onebot_default_selection_once(plugin_module, tmp_path, old_default):
+    class Config(dict):
+        save_config = Mock()
+
+    obj = plugin(plugin_module, tmp_path)
+    onebot = {
+        'mode': '仅开放勾选指令',
+        'allowed_commands': list(plugin_module.platform_policy.LEGACY_ONEBOT_DEFAULTS) if old_default else ['战绩'],
+    }
+    connection = {'platform_ids': ['snow'], 'mode': '仅开放勾选指令', 'allowed_commands': ['战绩']}
+    obj.config = Config(
+        platform_command_defaults={'aiocqhttp': onebot},
+        platform_command_profiles=[connection],
+    )
+    ev = event()
+    ev.get_platform_name = lambda: 'aiocqhttp'
+
+    obj._migrate_superpre_defaults()
+
+    for command in ('更新先行包', '下载先行包'):
+        assert obj._command_allowed(ev, command) is old_default
+    assert connection['allowed_commands'] == ['战绩']
+    allowed = list(plugin_module.platform_policy.LEGACY_ONEBOT_DEFAULTS)
+    onebot['allowed_commands'] = allowed
+    obj._migrate_superpre_defaults()
+    assert onebot['allowed_commands'] == allowed
+    assert obj.config.save_config.call_count == int(old_default)
 
 
 AUTO_RECORD_DRAFT = (

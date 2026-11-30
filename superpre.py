@@ -206,13 +206,15 @@ class SuperPrePackages:
                 except OSError:
                     pass
 
-    async def update(self, official_url: str | None = None) -> str:
+    async def update(self, official_url: str | None = None, *, on_start=None) -> str:
         if self.update_lock.locked():
             return "先行包正在更新，请稍候。"
         if official_url:
             _official_archive(official_url)
         urls = (official_url,) if official_url else LATEST_URLS
         async with self.update_lock:
+            if on_start is not None:
+                await on_start()
             self.root.mkdir(parents=True, exist_ok=True)
             fd, name = tempfile.mkstemp(prefix="patch-", suffix=".part", dir=self.root)
             os.close(fd)
