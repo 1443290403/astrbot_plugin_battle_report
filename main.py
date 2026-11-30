@@ -37,6 +37,7 @@ from .official_queue import CallAllClosed, call_all_closed_message
 from .official_queue import group_nickname as queue_group_nickname
 from .official_queue import require_receipt as require_queue_receipt
 from .onebot_call_all import OneBotCallAll
+from .onebot_send_timing import observe_onebot_send
 from .queue_callback import QueueCallbackHooks, callback_identity, mapped_group, field as callback_field
 from .command_args import parse_command_args, parse_managed_ids, single_name
 from .command_guard import command_candidates, is_command_message, message_text as command_message_text
@@ -224,7 +225,8 @@ class _ReportTiming:
             started_at = time.monotonic()
             self.log("开始平台发送", pre_send_ms=f"{(started_at - reply_started_at) * 1000:.1f}")
             try:
-                result = await send(*args, **kwargs)
+                with observe_onebot_send(event, self.log) as observation:
+                    result = await send(*args, **kwargs)
             except BaseException as exc:
                 self.log(
                     "平台发送异常",
@@ -232,7 +234,10 @@ class _ReportTiming:
                     error_type=type(exc).__name__,
                 )
                 raise
-            self.log("平台发送返回", platform_send_ms=f"{(time.monotonic() - started_at) * 1000:.1f}")
+            self.log(
+                "平台发送返回", platform_send_ms=f"{(time.monotonic() - started_at) * 1000:.1f}",
+                **observation.fields(),
+            )
             return result
 
         # Instrument just this event while its reply goes through the framework.
@@ -452,7 +457,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.39.5")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.39.6")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)

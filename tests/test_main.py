@@ -1692,7 +1692,7 @@ def test_single_report_timing_correlates_database_and_framework_reply(auto_repor
     assert 'message_id=fixture-message' in entries[0]
     assert 'db_write_ms=' in entries[1] and 'report_id=123' in entries[1]
     assert 'pre_send_ms=' in entries[3]
-    assert 'platform_send_ms=' in entries[4]
+    assert 'platform_send_ms=' in entries[4] and 'loop_lag_ms=' in entries[4]
     assert 'reply_ms=' in entries[-1]
     assert all(text not in entry for entry in entries)
 
