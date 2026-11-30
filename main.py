@@ -157,7 +157,10 @@ _REPORT_REPLY_TIMING = "battle_report.reply_timing"
 class _ReportTiming:
     """Correlate a single command's handler, database, and reply timing."""
 
-    def __init__(self, event: AstrMessageEvent, operation: str):
+    def __init__(self, event: AstrMessageEvent, operation: str, *, enabled: bool):
+        self.enabled = enabled
+        if not enabled:
+            return
         self.started_at = time.monotonic()
         self.trace_id = uuid4().hex[:12]
         self.operation = operation
@@ -170,6 +173,9 @@ class _ReportTiming:
 
     @contextmanager
     def measure(self, phase: str):
+        if not self.enabled:
+            yield
+            return
         start = time.monotonic()
         try:
             yield
@@ -178,6 +184,9 @@ class _ReportTiming:
 
     @contextmanager
     def write(self):
+        if not self.enabled:
+            yield
+            return
         token = report_write_timings.set(self.phases)
         try:
             with self.measure("db_write"):
@@ -186,6 +195,8 @@ class _ReportTiming:
             report_write_timings.reset(token)
 
     def log(self, stage: str, **details):
+        if not self.enabled:
+            return
         elapsed = (time.monotonic() - self.started_at) * 1000
         phases = (f"{key}_ms={seconds * 1000:.1f}" for key, seconds in self.phases.items())
         fields = (f"{key}={value}" for key, value in details.items())
@@ -197,6 +208,9 @@ class _ReportTiming:
 
     @contextmanager
     def framework_reply(self, event: AstrMessageEvent):
+        if not self.enabled:
+            yield
+            return
         self.log("移交框架回复")
         pending = (self, time.monotonic())
         event.set_extra(_REPORT_REPLY_TIMING, pending)
@@ -457,7 +471,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.39.8")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.39.9")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -505,6 +519,10 @@ class BattleReportPlugin(Star):
         except Exception:
             logger.exception('独立战报入口注册失败，后台 Pages 及原有指令继续可用')
             return False
+
+    @property
+    def _debug_enabled(self) -> bool:
+        return self.config.get("debug_mode") is True
 
     @filter.on_astrbot_loaded()
     async def report_frontend_loaded(self):
@@ -1307,31 +1325,32 @@ class BattleReportPlugin(Star):
                 return None
             inner = (ret or {}).get("messages", []) if isinstance(ret, dict) else []
             texts = [self._extract_forward_text(m) for m in inner]
-            # 诊断：转发内每条消息的段数与拼接长度，用于排查平台截断
-            for idx, t in enumerate(texts):
-                logger.info(
-                    "引用转发第 %d 条 text_len=%d forward_msg=%s",
-                    idx, len(t), str(t)[:50],
-                )
+            if self._debug_enabled:
+                for idx, t in enumerate(texts):
+                    logger.info(
+                        "引用转发第 %d 条 text_len=%d forward_msg=%s",
+                        idx, len(t), str(t)[:50],
+                    )
             # 只取战报消息（友谊赛『战队:』开头，或踢馆『A踢馆B』开头）
             return [chunk for t in texts if _is_report_text(t) for chunk in split_reports(t)]
 
         # 非转发：被引用消息自身的文本（须为战报）
         text = self._extract_msg_text(msg)
-        # 诊断：记录 get_msg 返回的 message 段数量与 raw_message 长度，排查平台截断
-        logger.info(
-            "引用消息 text_len=%d segs=%s raw_message_len=%d text_head=%s",
-            len(text),
-            len(msg.get("message")) if isinstance(msg.get("message"), list) else "?",
-            len(str(msg.get("raw_message") or "")),
-            text[:40].replace("\n", "\\n"),
-        )
+        if self._debug_enabled:
+            logger.info(
+                "引用消息 text_len=%d segs=%s raw_message_len=%d text_head=%s",
+                len(text),
+                len(msg.get("message")) if isinstance(msg.get("message"), list) else "?",
+                len(str(msg.get("raw_message") or "")),
+                text[:40].replace("\n", "\\n"),
+            )
         if _is_report_text(text):
             # 兜底：get_msg 返回疑似被平台截断（无法完整解析）时，从群消息历史按 ID 重取
             if _parse_chunk(text).errors:
                 alt = await self._read_msg_by_id_from_history(event, reply.id)
                 if alt and len(alt) > len(text):
-                    logger.info("引用消息 get_msg 疑似截断，已从群消息历史取到更完整文本 (%d→%d)", len(text), len(alt))
+                    if self._debug_enabled:
+                        logger.info("引用消息 get_msg 疑似截断，已从群消息历史取到更完整文本 (%d→%d)", len(text), len(alt))
                     text = alt
             return split_reports(text)
         return None
@@ -1381,7 +1400,8 @@ class BattleReportPlugin(Star):
             recent = self._recent_drafts[group_id]
             recent.sent.append(text.strip())
             recent.sent_at = time.monotonic()
-        logger.info("战报原文已按纯文本直接发送")
+        if self._debug_enabled:
+            logger.info("战报原文已按纯文本直接发送")
 
     async def _prepare_lineup(self, event: AstrMessageEvent, payload: str, timing: _ReportTiming):
         """命令与 LLM 工具共用群检查、名单解析、保存及模板生成。"""
@@ -1430,9 +1450,10 @@ class BattleReportPlugin(Star):
 
     async def _publish_lineup(self, event: AstrMessageEvent, payload: str, timing: _ReportTiming) -> list[str]:
         group_id = str(event.get_group_id())
-        lock_start = time.monotonic()
+        lock_start = time.monotonic() if timing.enabled else None
         async with self._draft_locks[group_id]:
-            timing.phases["draft_lock"] = time.monotonic() - lock_start
+            if lock_start is not None:
+                timing.phases["draft_lock"] = time.monotonic() - lock_start
             messages, gen = await self._prepare_lineup(event, payload, timing)
             if gen is None:
                 return messages
@@ -1454,7 +1475,7 @@ class BattleReportPlugin(Star):
     @filter.command("排表", alias={"/排表"})
     async def lineup_cmd(self, event: AstrMessageEvent):
         """排表：解析名单 → 存库 → 生成随机配对模板。"""
-        timing = _ReportTiming(event, "排表")
+        timing = _ReportTiming(event, "排表", enabled=self._debug_enabled)
         messages = await self._publish_lineup(
             event, _strip_command(event.get_message_str(), _LINEUP_CMDS), timing)
         for message in messages:
@@ -1484,7 +1505,7 @@ class BattleReportPlugin(Star):
         # 工具参数通常没有命令词；别把“排表队:选手”中的队名前缀删掉。
         if re.match(r"^/?排表(?:\s|$)", payload):
             payload = _strip_command(payload, _LINEUP_CMDS)
-        timing = _ReportTiming(event, "AI排表")
+        timing = _ReportTiming(event, "AI排表", enabled=self._debug_enabled)
         messages = await self._publish_lineup(event, payload, timing)
         if messages:
             return "\n\n".join(messages)
@@ -2345,7 +2366,7 @@ class BattleReportPlugin(Star):
 
     async def _submit_report(self, event: AstrMessageEvent, *, automatic_report: str | None = None):
         operation = "自动入库" if automatic_report is not None else "发送"
-        timing = _ReportTiming(event, operation)
+        timing = _ReportTiming(event, operation, enabled=self._debug_enabled)
         async for response in self._prepare_report_submission(event, automatic_report, timing):
             with timing.framework_reply(event):
                 yield response

@@ -38,6 +38,11 @@ def test_schema_is_valid_json_object():
     assert isinstance(schema, dict) and schema
 
 
+def test_debug_mode_defaults_to_off():
+    item = _schema()['debug_mode']
+    assert item['type'] == 'bool' and item['default'] is False
+
+
 def test_every_entry_is_well_formed():
     """每个配置项都要有 description / type / default，否则仪表盘渲染会缺字段。"""
     for key, item in _items(_schema()):

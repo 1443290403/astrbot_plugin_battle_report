@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.39.8-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.39.9-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -116,7 +116,7 @@
 - **禁止私聊提交**，包括超管；只有群聊属性为**战报群**的群可以提交（含引用、批量、踢馆报）
 - 完成战队及群属性设置后，主群、友谊群仍可查询；战队管理员或超管先用 `/群聊属性 战报群` 设置提交群
 - `战队:`、`战队：` 两种冒号均支持粘贴、引用、批量拆分和读取最近战报
-- 排查自动入库、`/发送` 或 `/排表` 慢时，可在 AstrBot INFO 日志搜索 `[战报耗时]`。同一次操作各阶段使用相同的 `trace`，包含平台、连接、群号、消息 ID 和毫秒计时。成功入库行还包含战报 ID。OneBot 标准回执的 `pre_send_ms` 记录从移交框架到开始调用平台发送的时间，`platform_send_ms` 记录发送方法的耗时。反向 WebSocket 可分别记录写入前的 `ws_before_write_ms`、写入的 `ws_write_ms`、写入后的 `ws_after_write_ms` 及发送期间观测到的事件循环调度延迟 `loop_lag_ms`。写入前等待超过 500 毫秒时，「OneBot写入前等待」记录正在等待的协程位置。
+- 排查自动入库、`/发送` 或 `/排表` 慢时，在插件配置开启「调试模式」后，在 AstrBot INFO 日志搜索 `[战报耗时]`。同一次操作各阶段使用相同的 `trace`，包含平台、连接、群号、消息 ID 和毫秒计时。成功入库行还包含战报 ID。OneBot 标准回执的 `pre_send_ms` 记录从移交框架到开始调用平台发送的时间，`platform_send_ms` 记录发送方法的耗时。反向 WebSocket 可分别记录写入前的 `ws_before_write_ms`、写入的 `ws_write_ms`、写入后的 `ws_after_write_ms` 及发送期间观测到的事件循环调度延迟 `loop_lag_ms`。写入前等待超过 500 毫秒时，「OneBot写入前等待」记录正在等待的协程位置。
 
 ### ⚔️ 踢馆 (/踢馆)
 - `/踢馆` — 本战队本月踢馆卡（踢馆成功 / 守馆成功 / 守馆首轮 / 踢馆成功含馆主 + 徽章 + 积分）
@@ -502,7 +502,7 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[下载 v1.39.8 安装包](https://github.com/1443290403/astrbot_plugin_battle_report/raw/refs/heads/install-packages/astrbot_plugin_battle_report-1.39.8.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[下载 v1.39.9 安装包](https://github.com/1443290403/astrbot_plugin_battle_report/raw/refs/heads/install-packages/astrbot_plugin_battle_report-1.39.9.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
@@ -518,6 +518,7 @@ a队踢馆b队
 
 | 配置 | 默认 | 说明 |
 |---|---|---|
+| `debug_mode` | `false` | 调试模式。开启后输出战报耗时、引用消息及原文直发的诊断日志，并启用 OneBot 发送探针 |
 | `mysql_host/port/user/password/db` | — | MySQL 连接信息（必填） |
 | `super_admin` | 空 | 超级管理员 QQ，需自行填写；留空禁用超管命令。旧配置不会自动替换，请检查 |
 | `official_queue_call_all_routes` | `[]` | 呼叫按钮两端群映射，逐项填写官方连接／群OpenID、SnowLuma连接／机器人QQ／QQ群号；缺失或重复拒绝发送 |
@@ -548,6 +549,10 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.39.9
+
+- 新增默认关闭的「调试模式」，按需开启战报耗时、OneBot 发送探针、引用和直发诊断。
 
 ### v1.39.8
 

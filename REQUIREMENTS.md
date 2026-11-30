@@ -1,6 +1,6 @@
 # 战队对战战报插件 —— 需求文档（REQUIREMENTS.md）
 
-> 对应版本：`1.39.8`｜数据库 `SCHEMA_VERSION = 22`｜战报耗时日志：2026-11-30
+> 对应版本：`1.39.9`｜数据库 `SCHEMA_VERSION = 22`｜战报调试模式：2026-11-30
 > 代码基准：本目录（`battle-report/`）当前工作区
 
 ---
@@ -384,6 +384,8 @@ main.py                    命令入口 / 权限 / 平台消息收发 / 编排
 ---
 
 ### M-09 输出与渲染
+
+**调试模式（v1.39.9）。** 布尔配置 `debug_mode` 默认关闭。开启后记录以下战报耗时及 OneBot 发送探针，并输出引用消息与原文直发的诊断 INFO。每次操作开始时读取计时开关。关闭时直接使用原发送方法，写库采用正常路径。
 
 **战报阶段耗时（v1.39.4）。** `[战报耗时]` 使用单调时钟、每次指令的 trace 和入站平台、连接、群号、消息 ID。字段以毫秒计，批量处理的各阶段时间累计。写库计时包含连接获取、命名锁请求及事务，锁请求包含数据库往返。排表记录群草稿锁、群历史和直接发送返回。标准回复记录移交和 AstrBot `after_message_sent` 回调的时间，该回调表示框架回复阶段结束。日志只记录操作与计时元数据。
 
@@ -1403,6 +1405,7 @@ WHERE d.score_a = 0 AND d.score_b = 0 AND m.winner <> ''
 
 | 配置 | 默认 | 作用于 |
 |---|---|---|
+| `debug_mode` | false | M-09 战报计时、OneBot 发送探针、引用和直发的诊断 INFO |
 | `official_queue_call_all_routes` | [] | F-52 官方连接+群OpenID → OneBot连接+机器人QQ+实际群号的唯一显式映射；为空时拒绝按钮发送，手动命令继续可用 |
 | `platform_command_defaults` | 各平台实际初始勾选 | F-42 固定qq_official/aiocqhttp/other，每项mode及allowed_commands，直接可改，默认官方不含呼叫全体、OneBot包含 |
 | `platform_command_profiles` | [] | F-42 连接专属命名配置：platform_ids/mode/allowed_commands，首个精确匹配优先于平台默认 |

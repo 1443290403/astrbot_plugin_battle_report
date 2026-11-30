@@ -1665,6 +1665,7 @@ def test_plain_single_report_uses_normal_submission_and_receipt(auto_report_setu
 
 def test_single_report_timing_correlates_database_and_framework_reply(auto_report_setup, caplog):
     obj, make_event = auto_report_setup
+    obj.config['debug_mode'] = True
     text = report()
     ev = make_event(text)
     ev.message_obj.message_id = 'fixture-message'
@@ -1699,6 +1700,7 @@ def test_single_report_timing_correlates_database_and_framework_reply(auto_repor
 
 def test_report_timing_restores_send_when_reply_is_closed_after_error(auto_report_setup, caplog):
     obj, make_event = auto_report_setup
+    obj.config['debug_mode'] = True
     ev = make_event(report())
     original_send = ev.send
     original_send.side_effect = OSError('fixture error details')
@@ -1722,8 +1724,41 @@ def test_report_timing_restores_send_when_reply_is_closed_after_error(auto_repor
     assert 'fixture error details' not in entry
 
 
+@pytest.mark.parametrize('debug_config', [{}, {'debug_mode': False}])
+def test_debug_mode_off_leaves_submission_and_framework_send_uninstrumented(
+    plugin_module, auto_report_setup, caplog, debug_config,
+):
+    obj, make_event = auto_report_setup
+    obj.config.update(debug_config)
+    ev = make_event(report())
+    original_send = ev.send
+    caplog.set_level(logging.INFO, logger='test_plugin')
+
+    async def insert_report(*_):
+        assert plugin_module.report_write_timings.get() is None
+        return 123
+
+    obj.db.insert_report.side_effect = insert_report
+
+    async def run():
+        responses = obj.auto_submit_report(ev)
+        response = await anext(responses)
+        assert 'ID 123' in response
+        assert ev.send is original_send
+        assert ev.get_extra('battle_report.reply_timing') is None
+        await ev.send(response)
+        await obj._report_reply_finished(ev)
+        assert await collect(responses) == []
+        original_send.assert_awaited_once_with(response)
+
+    asyncio.run(run())
+    obj.db.insert_report.assert_awaited_once()
+    assert not any(entry.startswith('[战报耗时]') for entry in caplog.messages)
+
+
 def test_lineup_timing_records_history_and_direct_send(plugin_module, tmp_path, caplog):
     obj = plugin(plugin_module, tmp_path)
+    obj.config['debug_mode'] = True
     obj._auto_record_groups.add('100')
     obj.db.replace_teams = AsyncMock()
     obj._read_latest_report = AsyncMock()
@@ -1735,6 +1770,7 @@ def test_lineup_timing_records_history_and_direct_send(plugin_module, tmp_path, 
     assert [re.search(r'stage=(\S+)', line)[1] for line in entries] == ['插件开始', '开始直发', '直发返回']
     assert 'group_history_ms=' in entries[1] and 'db_write_ms=' in entries[1]
     assert 'direct_send_ms=' in entries[2]
+    assert '战报原文已按纯文本直接发送' in caplog.messages
     ev.send.assert_awaited_once()
 
 

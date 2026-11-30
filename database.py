@@ -48,7 +48,15 @@ _DAILY_FRIENDLY_COUNTS = """SELECT match_time, team_a, team_b, winner, COUNT(*) 
                            GROUP BY match_time, team_a, team_b, winner"""
 
 
-def _record_write_time(phase: str, start: float) -> None:
+def _start_write_time() -> float | None:
+    if report_write_timings.get() is not None:
+        return time.monotonic()
+    return None
+
+
+def _record_write_time(phase: str, start: float | None) -> None:
+    if start is None:
+        return
     timings = report_write_timings.get()
     if timings is not None:
         timings[phase] = timings.get(phase, 0) + time.monotonic() - start
@@ -565,10 +573,10 @@ class Database:
     async def _locked_connection(self, name: str, busy_message: str):
         assert self.pool is not None
         key = hashlib.sha256(name.encode()).hexdigest()
-        pool_start = time.monotonic()
+        pool_start = _start_write_time()
         async with self.pool.acquire() as conn:
             _record_write_time("pool_wait", pool_start)
-            lock_start = time.monotonic()
+            lock_start = _start_write_time()
             try:
                 async with conn.cursor() as cur:
                     await cur.execute("SELECT GET_LOCK(%s, 10)", (key,))
@@ -603,7 +611,7 @@ class Database:
         """
         fingerprint = report_fingerprint(report, home_team)
         async with self._report_write_connection() as conn:
-            transaction_start = time.monotonic()
+            transaction_start = _start_write_time()
             await conn.begin()
             try:
                 async with conn.cursor() as cur:
@@ -746,10 +754,10 @@ class Database:
     async def replace_teams(self, group_id: str, teams: list[tuple[str, list[str]]]) -> None:
         """覆盖写入某群的战队名单（先清空再写入）。"""
         assert self.pool is not None
-        pool_start = time.monotonic()
+        pool_start = _start_write_time()
         async with self.pool.acquire() as conn:
             _record_write_time("pool_wait", pool_start)
-            transaction_start = time.monotonic()
+            transaction_start = _start_write_time()
             await conn.begin()
             try:
                 async with conn.cursor() as cur:

@@ -1,4 +1,10 @@
 {
+  "debug_mode": {
+    "description": "调试模式",
+    "type": "bool",
+    "default": false,
+    "hint": "开启后在 AstrBot INFO 日志记录战报各阶段耗时、OneBot 发送探针、引用消息及原文直发的诊断信息。"
+  },
   "official_queue_call_all_routes": {
     "description": "呼叫全体群映射",
     "type": "template_list",
