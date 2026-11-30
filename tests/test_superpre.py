@@ -50,6 +50,7 @@ class OneBot:
         self.calls = []
         self.streams = {}
         self.files = {}
+        self.folders = {}
         self.publish = asyncio.Event()
         self.publish.set()
         self.entered = asyncio.Event()
@@ -58,7 +59,11 @@ class OneBot:
     async def __call__(self, action, **params):
         self.calls.append(action)
         if action == "get_group_root_files":
-            return {"files": list(self.files.get(params["group_id"], []))}
+            group_id = params["group_id"]
+            return {"files": list(self.files.get(group_id, [])),
+                    "folders": [{"folder_id": folder} for group, folder in self.folders if group == group_id]}
+        if action == "get_group_files_by_folder":
+            return {"files": list(self.folders[params["group_id"], params["folder_id"]]), "folders": []}
         if action == "upload_file_stream":
             stream_id = params["stream_id"]
             if params.get("is_complete"):
@@ -215,7 +220,7 @@ def test_one_group_upload_during_cache_update_keeps_original_snapshot(tmp_path, 
         pending = asyncio.create_task(cache.send_to_group("100", bot))
         await asyncio.wait_for(bot.entered.wait(), 1)
         try:
-            assert "正在上传" in await cache.send_to_group("100", bot)
+            assert "请稍候" in await cache.send_to_group("100", bot)
             assert bot.calls.count("upload_group_file") == 1
             upstream.update(version="29.41", body=archive("second"))
             await cache.update()
@@ -244,6 +249,69 @@ def test_group_upload_retries_explicit_failure_and_reconciles_unknown(tmp_path, 
         assert bot.calls.count("get_group_root_files") == 1
         assert bot.calls.count("upload_group_file") == 2
         assert "已收到" in await restarted.send_to_group("100", bot)
-        assert bot.calls.count("get_group_root_files") == 1
+        assert bot.calls.count("get_group_root_files") == 2
+        assert bot.calls.count("upload_group_file") == 2
+
+    asyncio.run(run())
+
+
+def test_group_checks_current_file_and_reuploads_only_after_deletion(tmp_path, upstream):
+    async def run():
+        cache = superpre.SuperPrePackages(tmp_path)
+        await cache.update()
+        bot = OneBot()
+        assert "已上传" in await cache.send_to_group("100", bot)
+        bot.folders[100, "/patches"] = bot.files.pop(100)
+
+        restarted = superpre.SuperPrePackages(tmp_path)
+        assert "已收到" in await restarted.send_to_group("100", bot)
+        assert bot.calls.count("get_group_files_by_folder") == 1
+        assert bot.calls.count("upload_group_file") == 1
+
+        bot.folders[100, "/patches"].clear()
+        before = list(bot.calls)
+        entered = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def announce():
+            assert bot.calls == before
+            entered.set()
+            await resume.wait()
+
+        job = asyncio.create_task(restarted.send_to_group("100", bot, on_start=announce))
+        try:
+            await asyncio.wait_for(entered.wait(), 1)
+            assert "请稍候" in await asyncio.wait_for(restarted.send_to_group("100", bot, on_start=announce), 1)
+            assert bot.calls == before
+        finally:
+            resume.set()
+            result = await job
+        assert "已上传" in result
+        assert "已收到" in await restarted.send_to_group("100", bot)
+        assert bot.calls.count("upload_group_file") == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('malformed', [False, True])
+def test_group_lookup_failure_does_not_repeat_upload(tmp_path, upstream, malformed):
+    async def run():
+        cache = superpre.SuperPrePackages(tmp_path)
+        await cache.update()
+        bot = OneBot()
+        assert "已上传" in await cache.send_to_group("100", bot)
+        before = cache.state_path.read_bytes()
+
+        async def unavailable(action, **params):
+            assert action == "get_group_root_files"
+            if malformed:
+                return {"files": [{"file_size": 123}], "folders": []}
+            raise TimeoutError
+
+        with pytest.raises(superpre.SuperPreError, match="无法核对"):
+            await cache.send_to_group("100", unavailable)
+        assert cache.state_path.read_bytes() == before
+        assert "已收到" in await cache.send_to_group("100", bot)
+        assert bot.calls.count("upload_group_file") == 1
 
     asyncio.run(run())

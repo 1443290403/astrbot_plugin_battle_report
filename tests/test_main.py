@@ -190,8 +190,10 @@ def test_superpre_commands_enforce_admin_and_group_scope(plugin_module, tmp_path
         assert await collect(obj.update_superpre(admin)) == ['缓存成功']
         obj._superpre.update.assert_awaited_once()
 
-        async def send_to_group(group, onebot_call):
+        async def send_to_group(group, onebot_call, *, on_start):
             assert group == '100'
+            await on_start()
+            member.send.assert_awaited_once_with('正在处理先行包下载请求，完成后会回复。')
             await onebot_call('upload_group_file', group_id=100, file='/staged/patch.ypk')
             return '上传成功'
 
@@ -205,6 +207,7 @@ def test_superpre_commands_enforce_admin_and_group_scope(plugin_module, tmp_path
         set_platform_commands(obj, member, ['更新先行包'])
         assert '未开放 /下载先行包' in (await collect(obj.download_superpre(member)))[0]
         obj._superpre.send_to_group.assert_not_awaited()
+        member.send.assert_not_awaited()
         set_platform_commands(obj, member, ['下载先行包'])
         assert await collect(obj.download_superpre(member)) == ['上传成功']
         member.bot.call_action.assert_awaited_once_with(

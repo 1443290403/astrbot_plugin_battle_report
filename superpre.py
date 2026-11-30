@@ -27,6 +27,7 @@ _CACHE_NAME = re.compile(r"ygopro-super-pre-[0-9a-f.]+(?:-[0-9a-f]{16})?\.ypk")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _MAX_BYTES = 4 * 1024**3
 _CHUNK_BYTES = 1024**2
+_GROUP_FILE_LOOKUP_TIMEOUT = 10
 
 
 class SuperPreError(Exception):
@@ -130,6 +131,38 @@ def _onebot_data(result):
         raise ActionFailed(result=result)
     data = result.get("data", result)
     return data if isinstance(data, dict) else {}
+
+
+async def _group_has_patch(call, group_id: int, patch: Patch) -> bool:
+    pending_folders = [None]
+    seen_folders = set()
+    while pending_folders:
+        folder_id = pending_folders.pop()
+        if folder_id is None:
+            listing = await call("get_group_root_files", group_id=group_id)
+        else:
+            listing = await call("get_group_files_by_folder", group_id=group_id, folder_id=folder_id)
+        data = _onebot_data(listing)
+        files, folders = data.get("files"), data.get("folders", [])
+        if not isinstance(files, list) or not isinstance(folders, list):
+            raise ValueError("群文件列表格式无效")
+        for file in files:
+            if not isinstance(file, dict) or not isinstance(file.get("file_name"), str):
+                raise ValueError("群文件条目格式无效")
+            if file["file_name"] == patch.name:
+                size = str(file.get("file_size"))
+                if not size.isascii() or not size.isdecimal():
+                    raise ValueError("群文件大小格式无效")
+                if size == str(patch.size):
+                    return True
+        for folder in folders:
+            child_id = folder.get("folder_id") if isinstance(folder, dict) else None
+            if not isinstance(child_id, str) or not child_id:
+                raise ValueError("群文件夹编号格式无效")
+            if child_id not in seen_folders:
+                seen_folders.add(child_id)
+                pending_folders.append(child_id)
+    return False
 
 
 async def _stage_file(call, path: Path, patch: Patch) -> str:
@@ -290,30 +323,29 @@ class SuperPrePackages:
             state["groups"][group] = {"digest": patch.digest, "status": status}
         _atomic_json(self.state_path, state)
 
-    async def send_to_group(self, group: str, call) -> str:
+    async def send_to_group(self, group: str, call, *, on_start=None) -> str:
         if group in self.sending:
-            return "本群的先行包正在上传，请稍候。"
+            return "本群正在处理先行包下载请求，请稍候。"
         state = self._state()
         patch = self._latest(state)
         if patch is None:
             return "还没有可用的先行包，请超级管理员先 /更新先行包。"
+        group_id = int(group)
         record = state["groups"].get(group, {})
-        already_sent = f"本群已收到 {patch.name}，请到群文件查看。"
-        if record == {"digest": patch.digest, "status": "sent"}:
-            return already_sent
         self.sending[group] = patch.digest
         try:
-            if record == {"digest": patch.digest, "status": "pending"}:
+            if on_start is not None:
+                await on_start()
+            if (isinstance(record, dict) and record.get("digest") == patch.digest
+                    and record.get("status") in ("sent", "pending")):
                 try:
-                    files = _onebot_data(await call("get_group_root_files", group_id=int(group))).get("files")
-                except (ActionFailed, OSError):
-                    files = None
-                if not isinstance(files, list):
-                    return "上次上传结果未确认，暂时无法查询群文件，请稍后重试。"
-                if any(isinstance(item, dict) and item.get("file_name") == patch.name
-                       and str(item.get("file_size")) == str(patch.size) for item in files):
-                    self._record(group, patch, "sent")
-                    return already_sent
+                    exists = await asyncio.wait_for(_group_has_patch(call, group_id, patch), _GROUP_FILE_LOOKUP_TIMEOUT)
+                except (ActionFailed, OSError, asyncio.TimeoutError, ValueError) as exc:
+                    raise SuperPreError("暂时无法核对本群群文件，请稍后重试。") from exc
+                if exists:
+                    if record["status"] == "pending":
+                        self._record(group, patch, "sent")
+                    return f"本群已收到 {patch.name}，请到群文件查看。"
             try:
                 remote = await _stage_file(call, self._path(patch), patch)
             except ActionFailed as exc:
@@ -322,7 +354,7 @@ class SuperPrePackages:
                 raise SuperPreError("传输先行包到 SnowLuma 失败，请稍后重试。") from exc
             self._record(group, patch, "pending")
             try:
-                result = _onebot_data(await call("upload_group_file", group_id=int(group), file=remote, name=patch.name))
+                result = _onebot_data(await call("upload_group_file", group_id=group_id, file=remote, name=patch.name))
             except ActionFailed as exc:
                 self._record(group, patch, None)
                 raise SuperPreError("上传群文件失败，请检查机器人群文件权限和群文件空间后重试。") from exc

@@ -472,7 +472,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.40.2")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.40.3")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -551,6 +551,13 @@ class BattleReportPlugin(Star):
         except Exception:
             logger.exception("同步旧版 OneBot 默认先行包权限失败")
 
+    @staticmethod
+    async def _announce_superpre(event: AstrMessageEvent, message: str):
+        try:
+            await asyncio.wait_for(event.send(event.plain_result(message)), 5)
+        except Exception as exc:
+            logger.warning("先行包开始回执发送失败：%s", type(exc).__name__)
+
     @filter.command("更新先行包", alias={"/更新先行包"})
     async def update_superpre(self, event: AstrMessageEvent):
         """由 OneBot 超级管理员从萌卡 CDN 更新当前超先行补丁。"""
@@ -563,10 +570,7 @@ class BattleReportPlugin(Star):
         url = _strip_command(event.get_message_str(), ("/更新先行包", "更新先行包"))
 
         async def announce():
-            try:
-                await asyncio.wait_for(event.send(event.plain_result("正在从萌卡下载先行包，完成后会回复。")), 5)
-            except Exception as exc:
-                logger.warning("先行包开始回执发送失败：%s", type(exc).__name__)
+            await self._announce_superpre(event, "正在从萌卡下载先行包，完成后会回复。")
 
         try:
             reply = await self._superpre.update(url or None, on_start=announce)
@@ -601,8 +605,11 @@ class BattleReportPlugin(Star):
         async def call(action, **params):
             return await bot.call_action(action, self_id=self_id, **params)
 
+        async def announce():
+            await self._announce_superpre(event, "正在处理先行包下载请求，完成后会回复。")
+
         try:
-            reply = await self._superpre.send_to_group(str(int(group)), call)
+            reply = await self._superpre.send_to_group(str(int(group)), call, on_start=announce)
         except SuperPreError as exc:
             if exc.__cause__:
                 logger.warning("先行包上传失败：%s", type(exc.__cause__).__name__)
