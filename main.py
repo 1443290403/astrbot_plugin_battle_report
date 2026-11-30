@@ -225,7 +225,7 @@ class _ReportTiming:
             started_at = time.monotonic()
             self.log("开始平台发送", pre_send_ms=f"{(started_at - reply_started_at) * 1000:.1f}")
             try:
-                with observe_onebot_send(event, self.log) as observation:
+                with observe_onebot_send(event, self.log, send_entry=timed_send.__code__) as observation:
                     result = await send(*args, **kwargs)
             except BaseException as exc:
                 self.log(
@@ -457,7 +457,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.39.7")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.39.8")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)

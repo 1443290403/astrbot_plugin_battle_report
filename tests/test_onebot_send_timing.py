@@ -86,7 +86,7 @@ def test_probe_records_overdue_loop_tick_and_restores_socket_after_error(monkeyp
     asyncio.run(run())
 
 
-def test_slow_probe_names_suspended_coroutine_without_logging_payload(monkeypatch):
+def test_slow_probe_keeps_caller_and_suspended_coroutine_in_deep_stack(monkeypatch):
     monkeypatch.setattr(timing, "_PROBE_INTERVAL", 0.005)
     monkeypatch.setattr(timing, "_AWAIT_CHAIN_AFTER", 0.01)
 
@@ -103,6 +103,15 @@ def test_slow_probe_names_suspended_coroutine_without_logging_payload(monkeypatc
         async def simulated_delay():
             await release.wait()
 
+        async def library_layers(depth):
+            if depth:
+                await library_layers(depth - 1)
+            else:
+                await simulated_delay()
+
+        async def request_in_send():
+            await library_layers(40)
+
         async def write(_):
             return "written"
 
@@ -110,11 +119,14 @@ def test_slow_probe_names_suspended_coroutine_without_logging_payload(monkeypatc
         event = SimpleNamespace(bot=SimpleNamespace(_wsr_api_clients={"10001": socket}))
 
         async def adapter():
-            with timing.observe_onebot_send(event, log):
-                await simulated_delay()
+            with timing.observe_onebot_send(event, log, send_entry=adapter.__code__):
+                await request_in_send()
                 return await socket.send("fixture payload")
 
-        task = asyncio.create_task(adapter())
+        async def outside_send():
+            return await adapter()
+
+        task = asyncio.create_task(outside_send())
         try:
             await asyncio.wait_for(sampled.wait(), timeout=1)
         finally:
@@ -125,6 +137,8 @@ def test_slow_probe_names_suspended_coroutine_without_logging_payload(monkeypatc
         ]
         chain = entries[0][1]["await_chain"]
         assert ".adapter:" in chain and ".simulated_delay:" in chain and "asyncio.locks.wait:" in chain
+        assert ".request_in_send:" in chain and ">...>" in chain
+        assert ".outside_send:" not in chain
         assert "fixture payload" not in str(entries)
 
     asyncio.run(run())
