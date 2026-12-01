@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.40.6-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.40.7-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -245,7 +245,7 @@
 - `/导出群成员 <群号>` — 导出群成员 CSV
 
 ### 🗑 战报治理
-- `/战报删除 <战报ID>` — 超管、战队管理员、群管理员或群主可删除本群指定战报，成功后附上提交原文。
+- `/战报删除 <战报ID>` — 提交者可在原提交群删除自己提交的指定战报。超管、AstrBot 管理员、本群绑定战队的管理员、QQ 群管理员或群主可删除本群指定战报。成功后附上提交原文。
 - `/战报撤销` — 撤销自己在本群最近提交的一份战报，成功后附上提交原文。旧记录缺少原文时会提示未存档。
 
 ### 📩 好友申请与入群邀请审批
@@ -316,7 +316,7 @@ QQ 返回 `120162004 / already agree msg by self` 则明确表示该申请已被
 | 超级管理员 | 可设置任意群，无需本队授权 | 可操作 |
 | 战队管理员 | 仅自己被授权的战队；普通重绑须同时管理原队和目标队 | 在本队已绑定群内可操作 |
 | QQ 群主、群管理员、AstrBot 全局管理员 | 单独这些身份不授予战队设置权限 | 保留原有群内管理权限 |
-| 普通成员 | 不可设置 | 不可操作；可管理自己的 ID，结算仅查询 |
+| 普通成员 | 不可设置 | 可管理自己的 ID、在原提交群删除自己提交的战报，结算仅查询 |
 
 这是**插件内权限**，不会修改 QQ 平台的实际群主或管理员身份。
 群被禁用时普通战队管理员仍受禁用限制；超管可继续修改该群设置，提交仍受群禁用及群属性限制。
@@ -514,7 +514,7 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.40.6 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.40.6.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.40.7 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.40.7.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
@@ -562,6 +562,10 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.40.7
+
+- 提交者可在原提交群通过 `/战报删除 <战报ID>` 删除自己提交的任意一份战报，成功后附上原文。
 
 ### v1.40.6
 

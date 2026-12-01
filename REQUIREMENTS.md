@@ -1,6 +1,6 @@
 # 战队对战战报插件 —— 需求文档（REQUIREMENTS.md）
 
-> 对应版本：`1.40.6`｜数据库 `SCHEMA_VERSION = 22`｜战报提交失败回执：2026-12-01
+> 对应版本：`1.40.7`｜数据库 `SCHEMA_VERSION = 22`｜提交者按编号删除战报：2026-12-01
 > 代码基准：本目录（`battle-report/`）当前工作区
 
 ---
@@ -107,7 +107,7 @@ main.py                    命令入口 / 权限 / 平台消息收发 / 编排
 | **超级管理员** | `_is_super_admin()`（配置 `super_admin` 的 QQ） | 任意群战队/属性设置、战队管理员授权/撤销/查看、禁用/启用群、群列表、通告、导出群成员、QQ 好友/入群邀请审批及插件管理操作 |
 | **战队管理员** | `db.is_team_admin(home_team, QQ)` | 仅对应战队的绑定/群属性设置；在本队已绑定群内兼具插件中的群管理权限 |
 | **管理 / 群主** | `_is_manager()` = 超管 ∨ AstrBot 管理员 ∨ 本队战队管理员 ∨ 群主 ∨ 群管理 | 删除战报、管理ID、解绑他人ID、结算/重置；战队绑定与群属性另用严格的战队授权检查 |
-| **提交者本人** | `get_last_match_by_submitter()` | 撤销自己最近一条战报 |
+| **提交者本人** | 在删除事务内匹配 `matches.submitted_by` 和 `group_id` | 按 ID 删除自己在本群提交的战报，或撤销最近一条 |
 | **普通成员** | 默认 | 排表、追加轮次、记录比分、提交、查询、绑定自己的ID |
 
 > 战队管理员权限只在本队已绑定群内生效，不修改 QQ 平台角色。超管保留任意群设置权限；QQ 群主/群管、AstrBot 全局管理员若不是超管或对应战队管理员，不能设置群战队与群属性。普通管理员重绑需同时管理原队和目标队。
@@ -204,7 +204,7 @@ main.py                    命令入口 / 权限 / 平台消息收发 / 编排
 - **来源**：仅允许战报群，取 `event.get_group_id()`；私聊不能提交，`地点:` 不再用于决定落库群号。
 - **落库范围**：`matches.group_id`、`teams.group_id`、`group_home`/`group_ban`/`group_chat_type` 的 `group_id`
 - **真正生效的地方只有两处**：
-  1. **QQ 删除校验** —— `delete_group_report()` 要求 `group_id` 匹配，防止跨群删除
+  1. **QQ 删除校验** —— `delete_group_report()` 在事务内匹配 ID 和原提交群。本人删除同时匹配 `submitted_by`，删除他人记录须通过 `_is_manager()`
   2. **QQ 撤销** —— `delete_latest_group_report()` 在删除事务内按 `group_id + submitted_by` 锁定最近一条
 - **⚠️ 统计查询完全不按 `group_id` 过滤！** 所有聚合 SQL 都是 `WHERE m.home_team = %s`，即**按战队跨群聚合**。
 
@@ -1104,7 +1104,7 @@ year = now.year - 1 if month > now.month else now.year
 
 | 编号 | 命令 | 权限 | 行为 |
 |---|---|---|---|
-| **F-24** | `/战报删除 <战报ID>` | 管理/群主 | 按 ID 和原提交群删除，成功回执附提交原文 |
+| **F-24** | `/战报删除 <战报ID>` | 提交者本人或管理/群主 | 在原提交群按 ID 删除。先按 ID、群号和发送者查找本人提交的记录，再走管理员权限校验。成功回执附提交原文 |
 | **F-25** | `/战报撤销` | 提交者本人 | 撤销自己在本群最近一条，成功回执附提交原文 |
 | **F-54** | Web「本地战报」删除 | AstrBot 后台管理员或所属战队的现任管理员 | 卡片逐份确认，经 `POST comparison/local-reports/<match_id>/delete` 按 ID 和 `home_team` 删除战报及对局。战队会话在事务内复核当前授权。成功后回显提交原文、移除相应勾选并刷新列表；末页清空时回到前页。 |
 
@@ -1158,7 +1158,7 @@ year = now.year - 1 if month > now.month else now.year
 | **删除配置项** | 同上四处**一起删** | 只从 schema 删会留下"界面没有、代码在读"的隐式默认值；只从代码删会留下界面上的死开关（`home_team`、`default_days` 就是这么来的，§10-3/§10-4） |
 | **新增群级开关** | ① 建表（仿 `group_ban`/`group_chat_type`：`group_id` 主键）② 迁移 ③ 读/写函数 ④ 在**每个**命令入口串进校验链 | 漏了某个命令的入口 → 该开关对它无效 |
 | **改导出** | ① `parse_export_payload`（趋势复用时禁用类型识别）② `get_export_rows`（CSV/JSON 行）vs `get_reports_for_export`（合并转发）——**两条独立链路** ③ `report_to_text` ④ `filter_report_outcome` 的类型/发送状态/胜负/玩家筛选 ⑤ main 里的 CSV 表头 ⑥ 100 节点分批及帮助 | 两条链路常被当成一条改，结果"文件导出变了、转发没变"；引号里的类型关键字仍是 ID |
-| **改删除/撤销** | ① QQ 按群或群内提交者校验 ② Web 以 ID、主体战队与当前管理员身份校验 ③ `_delete_report` 同事务锁定、读原文、显式删除 duels 与 matches ④ 原文回执、Web 确认和刷新、权限及并发回归 | 删除是物理删除，原文只有成功提交后返回，云端归档与已结算快照不受影响。 |
+| **改删除/撤销** | ① QQ 按 ID、原提交群、提交者或管理员身份校验 ② Web 以 ID、主体战队与当前管理员身份校验 ③ `_delete_report` 同事务锁定、读原文、显式删除 duels 与 matches ④ 原文回执、Web 确认和刷新、权限及并发回归 | 删除是物理删除，原文只有成功提交后返回，云端归档与已结算快照不受影响。 |
 | **改命令中的名字参数** | ① `command_args.py` ② main 绑定/解绑/管理/查ID/改名/战绩/踢馆/趋势/导出 ③ parser 导出参数 ④ lineup 排表/记录/追加轮次 ⑤ 测试和用户示例 | 不改数据库原始 ID；有空格/逗号/关键字时靠引号明确边界 |
 | **改用户/身份** | ① `users`/`player_ids` 表 ② `find_or_create_user` 的"一QQ一角色" ③ `claim_user_by_name` ④ `bind_player_to_user` / `unbind_player` ⑤ `resolve_role` ⑥ **所有依赖 COALESCE 的 SQL** | "一QQ一角色"是不变量，改绑定语义会连锁影响 6 处 |
 | **新增一个战报类型**（如「擂台」「车轮战」） | ① `parser` 加 `KIND_*` + 独立 `parse_xxx_report`（**不要改造 `parse_battle_report`**，友谊赛路径零改动）② `report_fingerprint` 把新 kind 写进 payload（友谊赛不进，见 §5-M12）③ `determine_match_winner` 开头按 `report.kind` 分流 ④ `stats` 加该类型唯一的判定/计分实现 ⑤ `database` 加该类型的取数函数（**注意按哪一侧取数**，踢馆就是 M-02 的例外）⑥ `main._is_report_text` / `_parse_chunk` / `split_reports` 的**首行识别标志**扩到新类型 ⑦ `lineup` 的还原与回执 ⑧ **`grep -n "FROM duels\|FROM matches" database.py`：每个既有的聚合查询都要决定**「要不要把这一类型算进去」，要排除就补 `AND m.kind = 'friendly'` ⑨ 导出两条链路 ⑩ 文档四处（本文件 §5 加 M-xx / §6 加 F-xx / README 功能与格式示例） | **⑧ 是本次最大的静默损坏风险点**（踢馆一次要动 18 处）。漏一处 → 新类型的数据会渗进友谊统计，"积分"列数值凭空调高，且**不会报错**。验收标准是"插入一份新类型的战报后，所有友谊查询逐字段不变"（§12） |
@@ -1456,7 +1456,7 @@ WHERE d.score_a = 0 AND d.score_b = 0 AND m.winner <> ''
 | 测试文件 | 覆盖 |
 |---|---|
 | `test_main.py` 战报提交回执 | 自动与显式提交、前置检查、引用读取、重复 ID、写库失败、原文空格、混合批次顺序与 SnowLuma 合并转发 |
-| `test_database_stats.py`、`test_main.py` 与 `test_team_webui.py` | 本地删除事务、群内本人撤销、管理员授权与撤权、并发重复删除、对局清理、原文逐字返回与旧记录缺原文 |
+| `test_database_stats.py`、`test_main.py` 与 `test_team_webui.py` | 本地删除事务、群内本人按 ID 删除和撤销、他人和跨群限制、管理员授权与撤权、并发重复删除、对局清理、原文逐字返回与旧记录缺原文 |
 | `test_superpre.py`、`test_main.py` 与 `test_web_management.py` | 官方链接、流式字节进度、备用源与取消、失败保留缓存、群下载回执和并发去重、子文件夹核对、删除后重传及查询失败、OneBot 超管和群聊权限、后台进度接口鉴权及数据库离线读取 |
 | `test_report_dispatch.py` | 模拟 OneBot：准备不发送、确认幂等、typed text/双空格、分包/多收件人、跳过成功/unknown、管理员复核、官方连接拒绝、账号校验、深拷贝/过期、重启不重放、取消和落盘失败 |
 | `test_friendly_audit.py` | 每日双方各3胜、3:3正常、反向对阵／大小写／跨群合并、日期和对手独立、全月汇总后分页、未知／不符记录提示和空月份 |

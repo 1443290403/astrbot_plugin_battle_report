@@ -487,7 +487,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.40.6")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.40.7")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -2654,7 +2654,9 @@ class BattleReportPlugin(Star):
             hint = "若需修正，请先删除旧记录，再提交正确的战报喵。"
             if exc.match_id is not None:
                 duplicate = f"相同战报已经有了喵（ID {exc.match_id}）。"
-                hint = f"若需修正，可请管理员用 /战报删除 {exc.match_id} 删除旧记录，再重新提交喵。"
+                hint = (
+                    f"若需修正，原提交人或管理员可在原提交群用 /战报删除 {exc.match_id} 删除旧记录，再重新提交喵。"
+                )
             return _ReportSubmissionFailure("重复提交", f"{duplicate}\n{overview}", hint)
         except Exception:
             logger.exception("战报入库失败")
@@ -3437,13 +3439,10 @@ class BattleReportPlugin(Star):
 
     @filter.command("战报删除", alias={"/战报删除"})
     async def delete(self, event: AstrMessageEvent, match_id: str = ""):
-        """按 ID 删除战报（仅管理员）"""
+        """提交者或管理员在原提交群按 ID 删除战报。"""
         err = await self._group_check(event)
         if err:
             yield event.plain_result(err)
-            return
-        if not await self._is_manager(event):
-            yield event.plain_result("❌ 删战报需要超管、战队管理员或群管理/群主权限喵。")
             return
         group_id = event.get_group_id()
         if not group_id:
@@ -3452,7 +3451,16 @@ class BattleReportPlugin(Star):
         if not re.fullmatch(r"[0-9]{1,19}", match_id) or int(match_id) >= 2**63:
             yield event.plain_result("用法喵：战报删除 <战报ID>")
             return
-        report = await self.db.delete_group_report(group_id, int(match_id))
+        report_id = int(match_id)
+        submitter = event.get_sender_id()
+        report = None
+        if submitter:
+            report = await self.db.delete_group_report(group_id, report_id, submitter=submitter)
+        if report is None:
+            if not await self._is_manager(event):
+                yield event.plain_result("❌ 没找到你在本群提交的这条战报喵。删除他人战报需要管理权限。")
+                return
+            report = await self.db.delete_group_report(group_id, report_id)
         yield event.plain_result(
             self._deleted_report_reply("战报删掉啦喵～", report)
             if report else "❌ 没找到这条战报喵，或者它不属于本群。"

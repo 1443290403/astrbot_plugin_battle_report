@@ -717,8 +717,13 @@ class Database:
         """删除指定群的一份战报，返回是否成功。"""
         return await self.delete_group_report(group_id, match_id) is not None
 
-    async def delete_group_report(self, group_id: str, match_id: int) -> tuple[int, str | None] | None:
-        return await self._delete_report("id = %s AND group_id = %s", (match_id, group_id))
+    async def delete_group_report(
+        self, group_id: str, match_id: int, *, submitter: str | None = None,
+    ) -> tuple[int, str | None] | None:
+        where = "id = %s AND group_id = %s"
+        if submitter is None:
+            return await self._delete_report(where, (match_id, group_id))
+        return await self._delete_report(where + " AND submitted_by = %s", (match_id, group_id, submitter))
 
     async def delete_latest_group_report(self, group_id: str, submitter: str) -> tuple[int, str | None] | None:
         return await self._delete_report("group_id = %s AND submitted_by = %s", (group_id, submitter))

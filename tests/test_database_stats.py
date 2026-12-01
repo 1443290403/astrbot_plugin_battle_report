@@ -559,6 +559,23 @@ def test_undo_deletes_latest_of_same_submitter_and_group():
     _with_db(ops)
 
 
+def test_submitter_can_delete_an_older_report_by_id_in_its_original_group():
+    async def ops(db):
+        mid = await _ins(db, raw_text=SAMPLE)
+        latest = _make_report()
+        latest.match_time = '2026-08-02'
+        latest_id = await _ins(db, latest)
+        assert await db.delete_group_report(GROUP_ID, mid, submitter='10002') is None
+        assert await db.delete_group_report('200', mid, submitter='10001') is None
+        assert await db.get_webui_local_reports_by_ids(TEAM, [mid])
+        assert await db.delete_group_report(GROUP_ID, mid, submitter='10001') == (mid, SAMPLE)
+        assert await db.get_last_match_by_submitter(GROUP_ID, '10001') == latest_id
+        assert not await db.get_webui_local_reports_by_ids(TEAM, [mid])
+        assert not await db._query('SELECT id FROM duels WHERE match_id = %s', (mid,))
+
+    _with_db(ops)
+
+
 def test_web_delete_checks_team_membership_and_only_one_concurrent_request_succeeds():
     async def ops(db):
         mid = await _ins(db, raw_text=SAMPLE)

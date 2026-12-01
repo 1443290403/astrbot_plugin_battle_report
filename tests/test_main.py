@@ -2560,18 +2560,37 @@ def test_team_admin_can_delete_reports_and_reset_settlement_without_qq_role(plug
     obj = plugin(plugin_module, tmp_path)
     obj.db.is_team_admin.return_value = True
     original = '战队: KC VS DYG\r\n云玩家  2:1  萌新  \n'
-    obj.db.delete_group_report = AsyncMock(return_value=(123, original))
+    obj.db.delete_group_report = AsyncMock(side_effect=[None, (123, original)])
     obj.db.clear_settlement = AsyncMock(return_value=1)
     ev = event('/战报删除 123')
     ev.get_group.return_value = SimpleNamespace(group_owner='20002', group_admins=[])
     response = asyncio.run(collect(obj.delete(ev, '123')))
     assert '✅' in response[0] and 'ID 123' in response[0] and response[0].endswith(original)
-    obj.db.delete_group_report.assert_awaited_once_with('100', 123)
+    assert [(call.args, call.kwargs) for call in obj.db.delete_group_report.await_args_list] == [
+        (('100', 123), {'submitter': '10001'}), (('100', 123), {}),
+    ]
     ev.get_message_str = lambda: '/重置结算 7月'
     response = asyncio.run(collect(obj.reset_settle(ev)))
     assert '重置好' in response[0]
     obj.db.clear_settlement.assert_awaited_once()
     assert obj.db.clear_settlement.await_args.args[0] == 'KC'
+
+
+@pytest.mark.parametrize('owns_report', [True, False])
+def test_non_admin_report_deletion_is_scoped_to_the_submitter(plugin_module, tmp_path, owns_report):
+    obj = plugin(plugin_module, tmp_path)
+    original = '战队: KC VS DYG\n云玩家  2:1  萌新'
+    obj._is_manager = AsyncMock(return_value=False)
+    obj.db.delete_group_report = AsyncMock(return_value=(321, original) if owns_report else None)
+    ev = event('/战报删除 321')
+    reply, = asyncio.run(collect(obj.delete(ev, '321')))
+    obj.db.delete_group_report.assert_awaited_once_with('100', 321, submitter='10001')
+    if owns_report:
+        assert 'ID 321' in reply and reply.endswith(original)
+        obj._is_manager.assert_not_awaited()
+    else:
+        assert '删除他人战报需要管理权限' in reply and '提交原文' not in reply
+        obj._is_manager.assert_awaited_once_with(ev)
 
 
 @pytest.mark.parametrize('original', ['战队: KC VS DYG\r\n云玩家  2:1  萌新  \n', None])

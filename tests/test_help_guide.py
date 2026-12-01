@@ -33,7 +33,8 @@ def test_report_workflow_explains_delete_before_resubmission_and_ownership():
     assert text.index('② 提交') < text.index('③ 看回执') < text.index('④ 已入库') < text.index('⑤ 只想删除')
     assert '先删旧记录，再提交修正版' in text
     assert '/战报撤销' in text and '/战报删除 <战报ID>' in text
-    assert '必须回到原提交群操作' in text and '普通成员不能删别人的记录' in text
+    assert '在原提交群用 /战报删除 <战报ID> 删除自己提交的指定战报' in text
+    assert '删除别人提交的战报请联系本队战队管理员或群管理/群主' in text
     assert '目前没有原地修改命令' in text and '可能重复统计' in text
     assert '失败的先按提示修正再发' in text
 
