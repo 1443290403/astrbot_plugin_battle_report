@@ -176,6 +176,47 @@ def test_view_original_local_report_returns_exact_text_with_current_team_permiss
     asyncio.run(run())
 
 
+def test_local_delete_checks_team_and_returns_original_only_after_success(site):
+    original = sample.BODY.replace('\n', '\r\n') + '  \n'
+    delete = site.db.delete_team_report = AsyncMock(return_value=(1, original))
+
+    async def run():
+        team_base = '/battle-report/api/comparison/local-reports/'
+        master_base = '/api/plug/astrbot_plugin_battle_report/comparison/local-reports/'
+        team_path, master_path = team_base + '1/delete', master_base + '1/delete'
+        payload = {'team': 'a队'}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=site.app), base_url='https://test') as client:
+            assert (await client.post(team_path, json=payload)).status_code == 401
+            token = await team_login(site, client)
+            headers = {'Authorization': 'Bearer ' + token}
+            assert (await client.post(master_path, headers=headers, json=payload)).status_code == 401
+            assert (await client.get(team_path, headers=headers)).status_code == 405
+            assert (await client.post(team_path, headers=headers, json={'team': 'c队'})).status_code == 403
+            invalid_id = await client.post(team_base + '9223372036854775808/delete', headers=headers, json=payload)
+            assert invalid_id.status_code == 400
+            delete.assert_not_awaited()
+
+            response = await client.post(team_path, headers=headers, json=payload)
+            assert response.status_code == 200 and response.json() == {'id': '1', 'body': original}
+            delete.assert_awaited_once_with('a队', 1, admin_qq='20000001')
+
+            delete.reset_mock()
+            site.roles['20000001'] = ['c队']
+            assert (await client.post(team_path, headers=headers, json=payload)).status_code == 403
+            delete.assert_not_awaited()
+
+            master = {'Authorization': 'Bearer test-master'}
+            delete.return_value = (1, None)
+            response = await client.post(master_path, headers=master, json=payload)
+            assert response.status_code == 200 and response.json() == {'id': '1', 'body': None}
+            delete.assert_awaited_once_with('a队', 1, admin_qq=None)
+            delete.return_value = None
+            assert (await client.post(master_path, headers=master, json=payload)).status_code == 400
+        await site.close()
+
+    asyncio.run(run())
+
+
 def test_friendly_date_preview_and_save_require_current_team_authorization(site):
     move = site.db.move_daily_friendly_report = AsyncMock()
 

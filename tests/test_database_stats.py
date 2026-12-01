@@ -511,7 +511,8 @@ def test_team_scope_cross_group():
 
 def test_delete_and_undo():
     async def ops(db):
-        mid = await _ins(db)
+        original = SAMPLE.replace('\n', '\r\n') + '  \r\n'
+        mid = await _ins(db, raw_text=original)
         last = await db.get_last_match_by_submitter(GROUP_ID, "10001")
         assert last == mid
         # 插入时 duels 有 5 局
@@ -526,13 +527,53 @@ def test_delete_and_undo():
         )
         assert still[0]["n"] == 5
         # 正常删除：matches 与其关联 duels 一并删除
-        ok = await db.delete_match(GROUP_ID, mid)
-        assert ok
+        assert await db.delete_group_report(GROUP_ID, mid) == (mid, original)
         assert not await db.get_export_rows(TEAM)
         after = await db._query(
             "SELECT COUNT(*) AS n FROM duels WHERE match_id=%s", (mid,)
         )
         assert after[0]["n"] == 0
+
+    _with_db(ops)
+
+
+def test_undo_deletes_latest_of_same_submitter_and_group():
+    async def ops(db):
+        old = await _ins(db, raw_text=SAMPLE)
+        latest = _make_report()
+        latest.match_time = '2026-08-02'
+        latest_id = await _ins(db, latest, raw_text='已提交的另一份战报')
+        other = _make_report()
+        other.match_time = '2026-08-03'
+        other.submitted_by = '10002'
+        other_id = await _ins(db, other)
+        different_group = _make_report()
+        different_group.match_time = '2026-08-04'
+        different_group.group_id = '200'
+        different_id = await _ins(db, different_group)
+        assert await db.delete_latest_group_report(GROUP_ID, '10001') == (latest_id, '已提交的另一份战报')
+        assert await db.get_last_match_by_submitter(GROUP_ID, '10001') == old
+        assert await db.get_last_match_by_submitter(GROUP_ID, '10002') == other_id
+        assert await db.get_last_match_by_submitter('200', '10001') == different_id
+
+    _with_db(ops)
+
+
+def test_web_delete_checks_team_membership_and_only_one_concurrent_request_succeeds():
+    async def ops(db):
+        mid = await _ins(db, raw_text=SAMPLE)
+        await db.set_team_admins(TEAM, ['10001'])
+        assert await db.delete_team_report('DYG', mid) is None
+        assert await db.delete_team_report(TEAM, mid, admin_qq='10002') is None
+        await db.set_team_admins(TEAM, [])
+        assert await db.delete_team_report(TEAM, mid, admin_qq='10001') is None
+        await db.set_team_admins(TEAM, ['10001'])
+        results = await asyncio.gather(
+            db.delete_team_report(TEAM, mid, admin_qq='10001'), db.delete_team_report(TEAM, mid),
+        )
+        assert results.count(None) == 1 and results.count((mid, SAMPLE)) == 1
+        assert not await db.get_webui_local_reports_by_ids(TEAM, [mid])
+        assert not await db._query('SELECT id FROM duels WHERE match_id = %s', (mid,))
 
     _with_db(ops)
 

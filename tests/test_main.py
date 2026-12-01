@@ -2477,18 +2477,33 @@ def test_unclosed_quote_does_not_partially_bind(plugin_module, tmp_path):
 def test_team_admin_can_delete_reports_and_reset_settlement_without_qq_role(plugin_module, tmp_path):
     obj = plugin(plugin_module, tmp_path)
     obj.db.is_team_admin.return_value = True
-    obj.db.delete_match = AsyncMock(return_value=True)
+    original = '战队: KC VS DYG\r\n云玩家  2:1  萌新  \n'
+    obj.db.delete_group_report = AsyncMock(return_value=(123, original))
     obj.db.clear_settlement = AsyncMock(return_value=1)
     ev = event('/战报删除 123')
     ev.get_group.return_value = SimpleNamespace(group_owner='20002', group_admins=[])
     response = asyncio.run(collect(obj.delete(ev, '123')))
-    assert '✅' in response[0]
-    obj.db.delete_match.assert_awaited_once_with('100', 123)
+    assert '✅' in response[0] and 'ID 123' in response[0] and response[0].endswith(original)
+    obj.db.delete_group_report.assert_awaited_once_with('100', 123)
     ev.get_message_str = lambda: '/重置结算 7月'
     response = asyncio.run(collect(obj.reset_settle(ev)))
     assert '重置好' in response[0]
     obj.db.clear_settlement.assert_awaited_once()
     assert obj.db.clear_settlement.await_args.args[0] == 'KC'
+
+
+@pytest.mark.parametrize('original', ['战队: KC VS DYG\r\n云玩家  2:1  萌新  \n', None])
+def test_undo_returns_exact_original_or_missing_archive_notice(plugin_module, tmp_path, original):
+    obj = plugin(plugin_module, tmp_path)
+    obj.db.delete_latest_group_report = AsyncMock(return_value=(123, original))
+    ev = event('/战报撤销')
+    reply, = asyncio.run(collect(obj.undo(ev)))
+    assert 'ID 123' in reply
+    assert reply.endswith(original or '这份战报的提交原文未存档。')
+    obj.db.delete_latest_group_report.assert_awaited_once_with('100', '10001')
+    obj.db.delete_latest_group_report.return_value = None
+    reply, = asyncio.run(collect(obj.undo(ev)))
+    assert '没有能撤销' in reply
 
 
 def test_plain_batch_binding_remains_available_when_full_name_does_not_exist(plugin_module, tmp_path):
@@ -4187,7 +4202,7 @@ def test_comparison_page_registers_on_constructor_and_stops_before_database(plug
     monkeypatch.setattr(plugin_module,'StarTools',SimpleNamespace(get_data_dir=lambda:tmp_path))
     context=SimpleNamespace(register_web_api=lambda *entry:routes.append(entry),registered_web_apis=routes)
     obj=plugin_module.BattleReportPlugin(context,{})
-    assert obj._comparison_webui is not None and len(routes)==28
+    assert obj._comparison_webui is not None and len(routes)==29
     assert all(r[0].startswith('/astrbot_plugin_battle_report/comparison/') for r in routes)
     assert obj.db is None and not obj.db_ready
     obj.db=SimpleNamespace(close=AsyncMock())

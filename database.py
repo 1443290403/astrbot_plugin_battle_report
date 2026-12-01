@@ -714,31 +714,44 @@ class Database:
                 _record_write_time("transaction", transaction_start)
 
     async def delete_match(self, group_id: str, match_id: int) -> bool:
-        """删除指定群、指定 ID 的战报及其关联对局（校验群归属），返回是否删除成功。
+        """删除指定群的一份战报，返回是否成功。"""
+        return await self.delete_group_report(group_id, match_id) is not None
 
-        先按群归属校验后删除 duels 关联数据，再删除 matches 本身。若外键
-        ON DELETE CASCADE 未生效（旧表结构），duels 不会残留。
-        """
+    async def delete_group_report(self, group_id: str, match_id: int) -> tuple[int, str | None] | None:
+        return await self._delete_report("id = %s AND group_id = %s", (match_id, group_id))
+
+    async def delete_latest_group_report(self, group_id: str, submitter: str) -> tuple[int, str | None] | None:
+        return await self._delete_report("group_id = %s AND submitted_by = %s", (group_id, submitter))
+
+    async def delete_team_report(
+        self, home_team: str, match_id: int, *, admin_qq: str | None = None,
+    ) -> tuple[int, str | None] | None:
+        where = "id = %s AND home_team = %s"
+        if admin_qq is None:
+            return await self._delete_report(where, (match_id, home_team))
+        where += """ AND EXISTS (SELECT 1 FROM team_admins AS admin
+                                 WHERE admin.home_team = matches.home_team AND admin.qq_id = %s FOR SHARE)"""
+        return await self._delete_report(where, (match_id, home_team, admin_qq))
+
+    async def _delete_report(self, where: str, params: tuple) -> tuple[int, str | None] | None:
+        """按调用方给定的固定条件锁定战报，同一事务内取原文和删除。"""
         async with self._report_write_connection() as conn:
             await conn.begin()
             try:
                 async with conn.cursor() as cur:
                     await cur.execute(
-                        """DELETE FROM duels
-                           WHERE match_id IN (SELECT id FROM matches
-                                              WHERE id = %s AND group_id = %s)""",
-                        (match_id, group_id),
+                        f"SELECT id, raw_text FROM matches WHERE {where} ORDER BY id DESC LIMIT 1 FOR UPDATE", params,
                     )
-                    await cur.execute(
-                        "DELETE FROM matches WHERE id = %s AND group_id = %s",
-                        (match_id, group_id),
-                    )
-                    deleted = cur.rowcount
+                    report = await cur.fetchone()
+                    if report is not None:
+                        # 旧库的外键可能未配置级联删除。
+                        await cur.execute("DELETE FROM duels WHERE match_id = %s", (report[0],))
+                        await cur.execute("DELETE FROM matches WHERE id = %s", (report[0],))
                 await conn.commit()
             except BaseException:
                 await conn.rollback()
                 raise
-        return deleted > 0
+        return report
 
     async def get_last_match_by_submitter(self, group_id: str, submitter: str) -> int | None:
         """查询某提交者在该群最近一条战报 ID。"""

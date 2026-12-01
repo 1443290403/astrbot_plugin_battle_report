@@ -8,6 +8,7 @@ const adminSelected=new Map();
 let adminMemberSequence=0,adminMemberOffset=0,adminMemberTotal=0,adminMemberTimer,adminExpectedKnown=false,adminTeam='',adminReady=false,adminSaving=false;
 let view = 'local', libraryOffset = 0, libraryData, librarySequence = 0;
 let pickingExportRange = false, exportRangeTarget = null;
+let reportDeleteTarget = null;
 let auditOffset=0,auditData,auditSequence=0,auditLoading=false;
 let auditDetailTarget=null,auditDetailOffset=0,auditDetailSequence=0,auditDetailLoading=false;
 let auditDateTarget=null;
@@ -607,6 +608,7 @@ function activateView(next) {
   const superpre = next === 'superpre';
   if((management || superpre) && pageRole!=='master')return;
   if($('original-report-dialog').open)closeOriginalReport();
+  if($('delete-report-dialog').open)closeReportDelete();
   if (view === 'superpre') resetSuperpre();
   view=next;managementSequence++;managementOffset=0;auditSequence++;auditLoading=false;
   pickingExportRange = false;
@@ -687,6 +689,13 @@ async function loadLibrary() {
       actions.append(copyButton(r.body));
       if (r.source === 'local') {
         actions.append(originalButton(r));
+        if (['master','team'].includes(pageRole)) {
+          const remove = node('button','删除','secondary report-delete-button');
+          remove.type = 'button';
+          remove.setAttribute('aria-label', `删除战报 #${r.id}`);
+          remove.addEventListener('click',()=>openReportDelete(r));
+          actions.append(remove);
+        }
         const cutoff = node('button', '设为截止战报', 'secondary export-range-choice');
         cutoff.type = 'button';
         cutoff.setAttribute('aria-label', `设为截止战报 #${r.id}`);
@@ -734,6 +743,74 @@ $('library-prev').addEventListener('click',()=>{libraryOffset=Math.max(0,library
 $('library-next').addEventListener('click',()=>{if(libraryData&&libraryOffset+30<libraryData.total){libraryOffset+=30;loadLibrary();}});
 $('library-select-all').addEventListener('change',()=>{for(const r of libraryData?.records||[]){if($('library-select-all').checked)selection.set(selectKey(r),r);else selection.delete(selectKey(r));}selectionChanged();});
 $('fetch-cloud').addEventListener('click',()=>{activateView('comparison');$('query-form').requestSubmit();});
+
+function closeReportDelete() {
+  reportDeleteTarget = null;
+  $('delete-report-dialog').close();
+  for (const id of ['delete-report-target','delete-report-status','delete-report-body']) $(id).textContent = '';
+  $('delete-report-copy').replaceChildren();
+  $('delete-report-original').hidden = true;
+}
+
+function showReportDeleteStatus(message) {
+  $('delete-report-status').textContent = message;
+  $('delete-report-status').hidden = !message;
+}
+
+function openReportDelete(report) {
+  if (view !== 'local' || !['master','team'].includes(pageRole) || !libraryData?.records.includes(report)) return;
+  reportDeleteTarget = {report, pending:false, deleted:false};
+  $('delete-report-target').textContent = `#${report.id} · ${report.team_a} VS ${report.team_b} · ${report.match_time} · ${report.home_team}`;
+  $('delete-report-warning').hidden = false;
+  $('delete-report-submit').hidden = false;
+  $('delete-report-cancel').textContent = '取消';
+  $('delete-report-submit').disabled = $('delete-report-cancel').disabled = false;
+  showReportDeleteStatus('');
+  $('delete-report-dialog').showModal();
+}
+
+$('delete-report-cancel').addEventListener('click',closeReportDelete);
+$('delete-report-dialog').addEventListener('cancel', event => {
+  event.preventDefault();
+  if (!reportDeleteTarget?.pending) closeReportDelete();
+});
+$('delete-report-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const target = reportDeleteTarget;
+  if (!target || target.pending || target.deleted) return;
+  const report = target.report;
+  target.pending = true;
+  $('delete-report-submit').disabled = $('delete-report-cancel').disabled = true;
+  showReportDeleteStatus('正在删除战报');
+  try {
+    const data = await bridge.apiPost(`comparison/local-reports/${report.id}/delete`, {team:report.home_team});
+    if (target !== reportDeleteTarget) return;
+    target.deleted = true;
+    selection.delete(selectKey(report));
+    selectionChanged();
+    $('delete-report-warning').hidden = $('delete-report-submit').hidden = true;
+    $('delete-report-cancel').textContent = '关闭';
+    showReportDeleteStatus(data.body ? `已删除战报 #${data.id}` : `已删除战报 #${data.id}。提交原文未存档。`);
+    if (data.body) {
+      $('delete-report-body').textContent = data.body;
+      $('delete-report-original').hidden = false;
+      const copy = copyButton(data.body,'原文');
+      copy.textContent = '复制原文';
+      $('delete-report-copy').append(copy);
+    }
+    if (libraryData?.records.length === 1 && libraryData.records[0] === report) {
+      libraryOffset = Math.max(0, libraryOffset - libraryData.limit);
+    }
+    loadLibrary();
+  } catch (error) {
+    if (target === reportDeleteTarget) showReportDeleteStatus(error.message);
+  } finally {
+    if (target === reportDeleteTarget) {
+      target.pending = false;
+      $('delete-report-submit').disabled = $('delete-report-cancel').disabled = false;
+    }
+  }
+});
 
 function syncExportRange() {
   const button = $('export-range-open');
@@ -1175,6 +1252,7 @@ function clearSession(){
   credentialTransport=false;
   clearManagement();
   closeOriginalReport();
+  closeReportDelete();
   closeExportRange();
   closeAuditDate();
   clearTimeout(timer);clearTimeout(dispatchTimer);sequence++;librarySequence++;dispatchSequence++;

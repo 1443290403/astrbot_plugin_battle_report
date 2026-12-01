@@ -472,7 +472,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.40.3")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.40.4")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -3464,6 +3464,14 @@ class BattleReportPlugin(Star):
 
     # ---------- 管理 ----------
 
+    @staticmethod
+    def _deleted_report_reply(message: str, report: tuple[int, str | None]) -> str:
+        match_id, original = report
+        receipt = f"✅ {message}（ID {match_id}）"
+        if original and original.strip():
+            return f"{receipt}\n\n提交原文\n{original}"
+        return f"{receipt}\n这份战报的提交原文未存档。"
+
     @filter.command("战报删除", alias={"/战报删除"})
     async def delete(self, event: AstrMessageEvent, match_id: str = ""):
         """按 ID 删除战报（仅管理员）"""
@@ -3478,12 +3486,13 @@ class BattleReportPlugin(Star):
         if not group_id:
             yield event.plain_result(_NEED_GROUP)
             return
-        if not match_id.isdigit():
+        if not re.fullmatch(r"[0-9]{1,19}", match_id) or int(match_id) >= 2**63:
             yield event.plain_result("用法喵：战报删除 <战报ID>")
             return
-        ok = await self.db.delete_match(group_id, int(match_id))
+        report = await self.db.delete_group_report(group_id, int(match_id))
         yield event.plain_result(
-            "✅ 战报删掉啦喵～" if ok else "❌ 没找到这条战报喵，或者它不属于本群。"
+            self._deleted_report_reply("战报删掉啦喵～", report)
+            if report else "❌ 没找到这条战报喵，或者它不属于本群。"
         )
 
     @filter.command("战报撤销", alias={"/战报撤销"})
@@ -3497,13 +3506,14 @@ class BattleReportPlugin(Star):
         if not group_id:
             yield event.plain_result(_NEED_GROUP)
             return
-        mid = await self.db.get_last_match_by_submitter(group_id, event.get_sender_id())
-        if not mid:
+        submitter = event.get_sender_id()
+        if not submitter:
             yield event.plain_result("喵…没有能撤销的记录呢。")
             return
-        ok = await self.db.delete_match(group_id, mid)
+        report = await self.db.delete_latest_group_report(group_id, submitter)
         yield event.plain_result(
-            "✅ 最近那条战报撤销好啦喵～" if ok else "❌ 撤销失败了喵… (；・∀・)"
+            self._deleted_report_reply("最近那条战报撤销好啦喵～", report)
+            if report else "喵…没有能撤销的记录呢。"
         )
 
     @filter.command("帮助", alias={"/帮助", "战报帮助", "/战报帮助"})

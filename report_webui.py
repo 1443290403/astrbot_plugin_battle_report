@@ -439,6 +439,7 @@ class ComparisonWebUI:
                      ('jobs/<job_id>/download', self.download, ['GET']),
                      ('local-reports', self.local_reports, ['GET']), ('cloud-reports', self.cloud_reports, ['GET']),
                      ('local-reports/<match_id>/original', self.local_report_original, ['GET']),
+                     ('local-reports/<match_id>/delete', self.local_report_delete, ['POST']),
                      ('local-reports/export-status', self.local_export_status, ['POST']),
                      ('friendly-limits', self.friendly_limits, ['GET']),
                      ('friendly-limits/reports', self.friendly_limit_reports, ['GET']),
@@ -590,22 +591,43 @@ class ComparisonWebUI:
                         offset=offset, limit=limit, query=asdict(query))
         return await self.respond(handle)
 
+    @staticmethod
+    def local_report_reference(team, match_id):
+        team = team.strip() if isinstance(team, str) else ''
+        if not team or len(team) > 64 or any(ord(char) < 32 for char in team):
+            raise ComparisonError('请选择本地战队。')
+        if not re.fullmatch(r'[1-9][0-9]{0,18}', match_id) or int(match_id) >= 2**63:
+            raise ComparisonError('战报编号无效。')
+        return team, int(match_id)
+
     async def local_report_original(self, match_id):
         async def handle(request):
             self.require_db()
-            team = request.query.get('team', '').strip()
-            if not team or len(team) > 64 or any(ord(char) < 32 for char in team):
-                raise ComparisonError('请选择本地战队。')
-            if not re.fullmatch(r'[1-9][0-9]{0,18}', match_id) or int(match_id) >= 2**63:
-                raise ComparisonError('战报编号无效。')
+            team, record_id = self.local_report_reference(request.query.get('team'), match_id)
             await self.require_team(team)
-            reports = await self.plugin.db.get_webui_local_reports_by_ids(team, [int(match_id)])
+            reports = await self.plugin.db.get_webui_local_reports_by_ids(team, [record_id])
             if not reports:
                 raise ComparisonError('该战队找不到这份本地战报。')
             original = reports[0].get('raw_text') or ''
             if not original.strip():
                 raise ComparisonError('这份战报的提交原文未存档。')
             return dict(body=original)
+        return await self.respond(handle)
+
+    async def local_report_delete(self, match_id):
+        async def handle(request):
+            self.require_db()
+            payload = await request.json(default={})
+            if not isinstance(payload, dict):
+                raise ComparisonError('删除参数无效。')
+            team, record_id = self.local_report_reference(payload.get('team'), match_id)
+            await self.require_team(team)
+            actor = self.team_actor.get()
+            report = await self.plugin.db.delete_team_report(team, record_id, admin_qq=actor['qq'] if actor else None)
+            if report is None:
+                raise ComparisonError('该战队找不到这份本地战报，或当前账号已无删除权限。')
+            deleted_id, original = report
+            return dict(id=str(deleted_id), body=original if original and original.strip() else None)
         return await self.respond(handle)
 
     async def local_export_status(self):
