@@ -2,11 +2,12 @@
 import re
 import asyncio
 import calendar
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from html.parser import HTMLParser
+from time import monotonic
 from urllib.parse import parse_qs, urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 try:
     from .battle_report_parser import parse_battle_report, determine_match_winner
@@ -14,6 +15,11 @@ except ImportError:
     from battle_report_parser import parse_battle_report, determine_match_winner
 
 BASE_URL = 'https://rep.ygobbs2.com/index.php'
+REQUEST_INTERVAL = 5
+PAGE_ATTEMPTS = 2
+MAX_PAGES = 200
+_MAX_REDIRECTS = 10
+_MAX_PAGE_BYTES = 2 * 1024 * 1024
 _TOTAL_PAGES_RE = re.compile(r"共(?:有)?\s*(\d+)\s*页")
 # 数据行 <tr>...</tr>；表头行用 <th>，不会被 _TD_RE 命中
 _ROW_RE = re.compile(r"<tr\b[^>]*>(.*?)</tr>", re.S | re.I)
@@ -267,43 +273,62 @@ def enrich(record: dict, start: str, end: str) -> dict:
 
 
 
-class _SameSiteRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        target = urlsplit(newurl)
-        if target.scheme != 'https' or target.hostname != 'rep.ygobbs2.com' or target.port not in (None, 443):
-            raise ComparisonError('战报站返回了异常跳转，本次抓取已停止。')
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-def fetch_html(url):
-    request = Request(url, headers={'User-Agent': 'AstrBot-BattleReport/1.28 (read-only comparison)',
-                                    'Accept': 'text/html'})
-    try:
-        with build_opener(_SameSiteRedirect()).open(request, timeout=15) as response:
-            if response.status != 200:
-                raise ComparisonError('战报站暂不可用。')
-            content = response.read(2 * 1024 * 1024 + 1)
-            if len(content) > 2 * 1024 * 1024:
-                raise ComparisonError('战报站单页内容过大，已停止抓取。')
-            charset = response.headers.get_content_charset() or 'utf-8'
-            return content.decode(charset)
-    except ComparisonError:
-        raise
-    except Exception as exc:
-        raise ComparisonError('无法连接或读取战报站，请检查服务器网络后重试。') from exc
-
-
 class SiteClient:
     """固定站点、限时串行抓取；不接受不完整分页作为成功结果。"""
-    def __init__(self, loader=None, *, delay=0.5):
+    def __init__(self, loader=None, *, delay=REQUEST_INTERVAL):
         self.loader = loader
         self.delay = delay
+        self._request_lock = asyncio.Lock()
+        self._next_request_at = 0.0
 
-    async def page(self, query, number):
-        for attempt in range(2):
+    @asynccontextmanager
+    async def _request_slot(self):
+        async with self._request_lock:
+            while (remaining := self._next_request_at - monotonic()) > 0:
+                await asyncio.sleep(remaining)
             try:
-                text = (await self.loader(query.url(number)) if self.loader
-                        else await asyncio.to_thread(fetch_html, query.url(number)))
+                yield
+            finally:
+                self._next_request_at = monotonic() + self.delay
+
+    async def _fetch_html(self, client, url):
+        if self.loader is not None:
+            async with self._request_slot():
+                return await self.loader(url)
+        from httpx import HTTPError
+
+        seen = {url}
+        try:
+            for _ in range(_MAX_REDIRECTS + 1):
+                async with self._request_slot():
+                    async with client.stream('GET', url) as response:
+                        if response.status_code == 200:
+                            content = bytearray()
+                            async for chunk in response.aiter_raw(chunk_size=64 * 1024):
+                                content.extend(chunk)
+                                if len(content) > _MAX_PAGE_BYTES:
+                                    raise ComparisonError('战报站单页内容过大，已停止抓取。')
+                            return content.decode(response.encoding or 'utf-8')
+                        if response.next_request is None:
+                            raise ComparisonError('战报站暂不可用。')
+                        target = response.next_request.url
+                        if (target.scheme != 'https' or target.host != 'rep.ygobbs2.com'
+                                or target.port not in (None, 443) or target.userinfo):
+                            raise ComparisonError('战报站返回了异常跳转，本次抓取已停止。')
+                        url = str(target.copy_with(fragment=None))
+                        if url in seen:
+                            raise ComparisonError('战报站跳转循环，本次抓取已停止。')
+                        seen.add(url)
+            raise ComparisonError('战报站跳转次数过多，本次抓取已停止。')
+        except ComparisonError:
+            raise
+        except (HTTPError, ValueError) as exc:
+            raise ComparisonError('无法连接或读取战报站，请检查服务器网络后重试。') from exc
+
+    async def _page(self, query, number, client):
+        for attempt in range(PAGE_ATTEMPTS):
+            try:
+                text = await self._fetch_html(client, query.url(number))
                 if _PAGE_MARKER not in text or '<table' not in text.lower():
                     raise ComparisonError('战报站页面结构异常，未生成对比结果。')
                 records, total = parse_page(text)
@@ -325,17 +350,26 @@ class SiteClient:
                     raise ComparisonError('无法确认网站返回的是空列表，未生成对比结果。')
                 return records, total
             except ComparisonError:
-                if attempt:
+                if attempt == PAGE_ATTEMPTS - 1:
                     raise
-                await asyncio.sleep(self.delay)
 
     async def crawl(self, query, progress):
-        records, pages = await self.page(query, 1)
+        if self.loader is not None:
+            return await self._crawl(query, progress, None)
+        from httpx import AsyncClient
+
+        headers = {'User-Agent': 'AstrBot-BattleReport/1.28 (read-only comparison)',
+                   'Accept': 'text/html', 'Accept-Encoding': 'identity'}
+        async with AsyncClient(headers=headers, timeout=15, follow_redirects=False) as client:
+            return await self._crawl(query, progress, client)
+
+    async def _crawl(self, query, progress, client):
+        records, pages = await self._page(query, 1, client)
         if pages == 0 and records:
             raise ComparisonError('网站分页数量异常。')
         pages = pages or 1
-        if not 1 <= pages <= 200 or (pages > 1 and not records):
-            raise ComparisonError('网站分页数量异常或超过200页，请缩短查询区间。')
+        if not 1 <= pages <= MAX_PAGES or (pages > 1 and not records):
+            raise ComparisonError(f'网站分页数量异常或超过{MAX_PAGES}页，请缩短查询区间。')
         size = len(records)
         seen = {r['id'] for r in records}
         if len(seen) != len(records):
@@ -345,8 +379,7 @@ class SiteClient:
             raise ComparisonError('查询结果过多，请缩短日期范围。')
         await progress(1, pages, len(records))
         for number in range(2, pages + 1):
-            await asyncio.sleep(self.delay)
-            batch, total = await self.page(query, number)
+            batch, total = await self._page(query, number, client)
             if total not in (None, pages) or not batch or (number < pages and len(batch) != size) or len(batch) > size:
                 raise ComparisonError('抓取过程中网站分页发生变化，请重新对比。')
             if any(r['id'] in seen for r in batch) or len({r['id'] for r in batch}) != len(batch):

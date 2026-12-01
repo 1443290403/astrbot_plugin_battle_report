@@ -1,6 +1,6 @@
 # 战队对战战报插件 —— 需求文档（REQUIREMENTS.md）
 
-> 对应版本：`1.40.4`｜数据库 `SCHEMA_VERSION = 22`｜战报删除与原文回执：2026-12-01
+> 对应版本：`1.40.5`｜数据库 `SCHEMA_VERSION = 22`｜战报站请求间隔：2026-12-01
 > 代码基准：本目录（`battle-report/`）当前工作区
 
 ---
@@ -444,6 +444,8 @@ v1.36.4 起，`stats.compute_trend_points` 从查询范围内每月首个有友�
 **外部战报只读核对（v1.28.0）：** 后台Pages页面 `pages/report-comparison` 与 `ComparisonWebUI` 使用AstrBot官方bridge/`astrbot.api.web`和后台登录授权，不自开端口，不接受QQ侧用户权限代替后台登录。后台管理员显式选择本地home_team（跨群）和网站groupname；这不是群命令的战队解析兜底，不改_require_home或原群/角色检查。默认上个月按北京时间计算。网站starttime/endtime是发布时间，本地范围是比赛日期，分别校验；单次至多93天。只比较friendly，保留排除的踢馆数量。
 
 `report_site`固定HTTPS域名和查询路径，禁止用户信息、异站/非HTTPS跳转及选手/发布者过滤；全部分页成功、页码/总页数/记录数/唯一网站ID通过后才读取本地快照并比较。限时/重试/数据量边界防止无限抓取；失败不把部分网页数据当完整范围。任务原子保存，单实例一次一任务，最多保留20次；取消/重启不自动重跑，卸载先取消任务再关数据库，清理仅当前实例注册的API。
+
+v1.40.5 起，网页核对使用异步 HTTP 串行抓取，前一次请求完成、失败或取消后，下一次至少等待 5 秒。翻页、重试、站内跳转及同一实例内连续任务共用单调时钟限速。任务基础时限 300 秒，首个有效分页确定总页数后加上每页两次请求的等待预算。分页上限为 200 页。查看历史与浏览已有归档从本地读取。
 
 `Database.get_comparison_reports`复用get_reports_for_export只读SELECT，include_team_sides仅用于核对快照，不改变普通导出字段；按每条duel实际战队侧对齐，并重建本地正文。比较键是比赛日期、双方战队、地点、规则及完整有比分对局序列，保留轮内顺序/ID内部空格/替补/判罚，忽略0:0未打占位。左右战队互换可对齐。此键只用于核对，**不得改已有report_fingerprint及历史提交去重**。网站/本地重复按同规范内容分组；同日同队同地点而内容不同只是候选，不自动删除/合并，也不将网站独有或未检出作为真实性证明。网站无法解析/日期越界/其他队名分列，不混进匹配。
 
@@ -900,7 +902,7 @@ year = now.year - 1 if month > now.month else now.year
 | **F-41** | QQ群命令与默认对话隔离 | OfficialQueueFilter / official_queue_cmd / command_guard | 群内斜杠命令及已注册裸命令不回落默认LLM；保留插件分发、原参数及普通聊天，不依赖chat前缀 | M-10 | 不写数据库/队列 |
 | **F-42** | 平台默认权限／平台指令配置 | platform_policy / PlatformCommandPermissionFilter / official_queue_cmd | QQ官方、SnowLuma/OneBot及其他平台默认配置直接展示并可编辑，连接专属规则首个精确匹配优先；前置静默过滤、动态轮次和AI工具共用权限，其他插件保留 | M-10、M-11 | 插件配置，无SQL或队列迁移 |
 | **F-43** | `/呼叫全体` / 呼叫全体按钮 | OneBotCallAll / _call_all_onebot / WaitingQueues.execute / F-52 | 默认由SnowLuma发送原生@全体友谊邀请，官方文字命令默认静默；按钮改为回调无@，详见F-52；同群30分钟持久化冷却，成功回执后存档，失败／超时／取消不占冷却且不补发；手动开放官方时保留原面板与隐藏按钮规则 | M-01、M-10 | 独立onebot_call_all.json版本1；原官方JSONv2可选call_all_until，无SQL迁移 |
-| **F-44** | AstrBot 后台战报核对 WebUI | ComparisonWebUI / ComparisonJobs / report_site / report_comparison | 固定站点完整分页、按战队/月份对照、原文分页/进度/取消/最近20次/JSON；比赛与发布日期分离，失败不发布残缺结果 | M-01、M-02、M-04、M-09、M-10 | report_comparisons 任务 JSON；完整抓取后调用 F-45 |
+| **F-44** | AstrBot 后台战报核对 WebUI | ComparisonWebUI / ComparisonJobs / report_site / report_comparison | 固定站点完整分页，请求至少间隔 5 秒。按战队和月份核对，支持原文、进度、取消、历史与 JSON。比赛日期和发布日期分别校验，完整抓取后发布结果 | M-01、M-02、M-04、M-09、M-10 | report_comparisons 任务 JSON，完整抓取后调用 F-45 |
 | **F-45** | 云端战报 Tab／拉取归档 | archive_cloud_reports / get_cloud_reports | 网站 ID 主键事务 UPSERT、首次/最近抓取时间、独立查询分页；不导入本地统计 | M-01、M-02、M-10 | cloud_battle_reports；schema v21 |
 | **F-46** | 本地战报 Tab／勾选发送到 QQ | get_webui_local_reports / QQReportDispatch | 移除顶部介绍标题区并直接呈现功能Tab；本地默认首Tab、全部/友谊/踢馆分页、列表全文/直接复制、全宽等高/稳定滚动条、查询战队胜负筛选及容器外侧分页/滚动页码直跳、混合跨页勾选；自定义QQ或目标队指定管理员、预览确认、OneBot私聊合并转发、逐包回执/停止/受限重试 | M-01、M-02、M-09、M-10 | 本地 SELECT；report_dispatches 原子JSON；不改变 export_sent |
 | **F-47** | 自动独立战报管理入口 | standalone_web / scripts/export_report_webui.py / webui_standalone | 现有后台端口自动挂载/battle-report/，冷启／热安装／停用清理；原账号及2FA、401不重放；可选静态导出／Nginx | M-09、F-44、F-45、F-46 | 不新增端口／配置／账号；只公开6个静态资源 |
@@ -1459,7 +1461,7 @@ WHERE d.score_a = 0 AND d.score_b = 0 AND m.winner <> ''
 | `test_team_webui.py` | 实际路由+SDK边界桩：跨队参数／源地址／战报ID／核对ID／下载／取消／名单／批次／后台账号管理拒绝、原JWT与战队会话隔离、撤权后停止未发送分包、双用户并发ContextVar、HTTPS代理Cookie、重复码／logout／payload限额 |
 | `test_standalone_web.py`／test_main.py自动入口生命周期 | 现有端口静态路由先于SPA、6文件白名单／HEAD／非法路径拒绝、原API匿名401不变、冷启／热安装、重复挂载／新旧实例卸载边界、旧core APP拒绝、保留其他路由及原Pages |
 | `test_standalone_export.py` | 静态资源白名单、注入顺序、版本、保留嵌入页、Nginx可读权限、拒绝非空／文件／插件内与符号链接目标、允许空目录 |
-| `test_report_comparison_webui.py` | 抓取/归档/比较顺序与失败、鉴权/13路由/生命周期、服务端来源重读和忽略伪造正文；胜负/未知/非法值、核对筛选先于分页且保留整组、无重新抓取 |
+| `test_report_comparison_webui.py` | 抓取、归档与比较顺序及失败处理，翻页、重试、跳转、取消及跨任务限速，任务等待预算，鉴权与生命周期，核对筛选先于分页且保留整组 |
 | `test_platform_policy.py`（v1.29.5新增） | partial/装饰器混合包装后的动态入口、完整注册名与模块前缀核验、循环包装终止；原权限目录和配置不变 |
 | `test_runtime_router_keeps_partial_bound_dynamic_round_when_allowed`（test_main.py） | 先安装平台过滤，再partial绑定与修改显示名，验证允许时路由保留并实际输出战报，禁止时仍静默且不读取群历史 |
 | `test_parser.py` | 战报解析、标记剥离、**替补推断**、月份/导出参数、合法日期、中文冒号批量拆分、非法判罚及同队校验 |

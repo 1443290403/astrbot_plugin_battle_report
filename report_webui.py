@@ -12,17 +12,18 @@ import tempfile
 from uuid import uuid4
 
 try:
-    from .report_site import ComparisonError, ComparisonQuery, SiteClient, previous_month
+    from .report_site import ComparisonError, ComparisonQuery, PAGE_ATTEMPTS, REQUEST_INTERVAL, SiteClient, previous_month
     from .report_comparison import build_comparison
     from .web_accounts import WebAuthError
     from .friendly_audit import daily_friendly_limits
 except ImportError:
-    from report_site import ComparisonError, ComparisonQuery, SiteClient, previous_month
+    from report_site import ComparisonError, ComparisonQuery, PAGE_ATTEMPTS, REQUEST_INTERVAL, SiteClient, previous_month
     from report_comparison import build_comparison
     from web_accounts import WebAuthError
     from friendly_audit import daily_friendly_limits
 
 PLUGIN_NAME = 'astrbot_plugin_battle_report'
+_JOB_BASE_TIMEOUT = 300
 
 
 class PermissionDenied(ComparisonError):
@@ -141,10 +142,12 @@ class ComparisonJobs:
 
     async def run(self, job, query):
         try:
-            async with asyncio.timeout(300):
-                job.update(status='running', message='正在抓取网站战报。')
+            async with asyncio.timeout(_JOB_BASE_TIMEOUT) as deadline:
+                job.update(status='running', message=f'正在抓取网站战报，请求间隔至少 {REQUEST_INTERVAL} 秒。')
                 self.save(job)
                 async def progress(page, pages, count):
+                    if page == 1:
+                        deadline.reschedule(deadline.when() + pages * PAGE_ATTEMPTS * REQUEST_INTERVAL)
                     job.update(page=page, pages=pages, records=count,
                                message=f'正在抓取第 {page}/{pages} 页，已读取 {count} 条。')
                     self.save(job)
@@ -170,7 +173,7 @@ class ComparisonJobs:
             self.result_path(job['id']).unlink(missing_ok=True)
             raise
         except TimeoutError:
-            job.update(status='failed', message='本次查询超过5分钟，请缩短日期范围后重试。', finished_at=timestamp())
+            job.update(status='failed', message='本次核对已超时，请缩短查询范围后重试。', finished_at=timestamp())
         except Exception as exc:
             job.update(status='failed', message=str(exc) if isinstance(exc, ComparisonError)
                        else '对比未完成，请查看 AstrBot 日志后重试。', finished_at=timestamp())

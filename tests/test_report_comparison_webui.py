@@ -9,7 +9,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
+import report_site
 from report_site import ComparisonQuery, ComparisonError, SiteClient, enrich, parse_page
 from report_comparison import build_comparison, compare
 from report_webui import ComparisonJobs, ComparisonWebUI, atomic_json
@@ -98,6 +100,84 @@ def test_complete_pagination_and_legitimate_empty_result():
     asyncio.run(scenario())
 
 
+@pytest.fixture
+def site_clock(monkeypatch):
+    clock = SimpleNamespace(now=100.0)
+
+    async def advance(seconds):
+        clock.now += seconds
+
+    monkeypatch.setattr(report_site, 'monotonic', lambda: clock.now)
+    monkeypatch.setattr(report_site, 'asyncio', SimpleNamespace(Lock=asyncio.Lock, sleep=advance))
+    return clock
+
+
+def test_site_spaces_every_request_including_redirect_retry_and_next_job(monkeypatch, site_clock):
+    class PageStream(httpx.AsyncByteStream):
+        def __init__(self, html):
+            self.html = html
+
+        async def __aiter__(self):
+            yield self.html.encode('utf-8')
+
+    responses = iter([
+        httpx.Response(302, headers={'location': '/index.php?redirected=1'}),
+        httpx.Response(503),
+        httpx.Response(200, stream=PageStream(page(pages=2))),
+        httpx.Response(200, stream=PageStream(page(('102',), current=2, pages=2))),
+        httpx.Response(200, stream=PageStream(page())),
+    ])
+    sent = []
+
+    async def serve(request):
+        sent.append((str(request.url), site_clock.now))
+        site_clock.now += 1
+        return next(responses)
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, 'AsyncClient',
+                        lambda **kwargs: client(transport=httpx.MockTransport(serve), **kwargs))
+
+    async def scenario():
+        query = ComparisonQuery.from_payload(payload())
+        site = SiteClient()
+        assert [row['id'] for row in await site.crawl(query, AsyncMock())] == ['101', '102']
+        assert [row['id'] for row in await site.crawl(query, AsyncMock())] == ['101']
+        assert sent == [(query.url(), 100), ('https://rep.ygobbs2.com/index.php?redirected=1', 106),
+                        (query.url(), 112), (query.url(2), 118), (query.url(), 124)]
+
+    asyncio.run(scenario())
+
+
+def test_site_preserves_cooldown_after_cancellation_and_rejects_offsite_redirect(monkeypatch, site_clock):
+    async def scenario():
+        requested = []
+        entered = asyncio.Event()
+
+        async def respond(request):
+            requested.append((str(request.url), site_clock.now))
+            if len(requested) == 1:
+                entered.set()
+                await asyncio.Event().wait()
+            return httpx.Response(302, headers={'location': 'https://external.example/not-a-report'})
+
+        client = httpx.AsyncClient
+        monkeypatch.setattr(httpx, 'AsyncClient',
+                            lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs))
+        site = SiteClient()
+        query = ComparisonQuery.from_payload(payload())
+        task = asyncio.create_task(site.crawl(query, AsyncMock()))
+        await asyncio.wait_for(entered.wait(), 1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        with pytest.raises(ComparisonError, match='异常跳转'):
+            await site.crawl(query, AsyncMock())
+        assert requested == [(query.url(), 100), (query.url(), 105), (query.url(), 110)]
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize('second', [page(('101',),current=2,pages=2), page(('102',),current=1,pages=2),
     page((),current=2,pages=2), page(('102',),current=2,pages=3), '<h1>暂时出错</h1>'])
 def test_partial_or_inconsistent_site_fetch_is_never_accepted(second):
@@ -171,6 +251,35 @@ def test_jobs_success_pagination_history_and_restart(tmp_path):
         assert (await restored.get(job['id']))['job']['summary']['db_total'] == 40
         assert restored.result_path(job['id']).is_file()
         with pytest.raises(ComparisonError): await restored.get('../secret')
+    asyncio.run(scenario())
+
+
+def test_job_timeout_includes_wait_for_validated_pages_only_once(tmp_path, monkeypatch):
+    import report_webui
+
+    async def scenario():
+        real_timeout = asyncio.timeout
+        observed = []
+
+        def record_timeout(seconds):
+            timeout = real_timeout(seconds)
+            observed.append(timeout)
+            return timeout
+
+        async def crawl(query, progress):
+            initial = observed[0].when()
+            await progress(1, 200, 1)
+            assert observed[0].when() == initial + 2000
+            await progress(2, 200, 2)
+            assert observed[0].when() == initial + 2000
+            return [record()]
+
+        monkeypatch.setattr(report_webui.asyncio, 'timeout', record_timeout)
+        jobs = ComparisonJobs(tmp_path, AsyncMock(return_value=[]), client=SimpleNamespace(crawl=crawl))
+        job = await jobs.start(payload())
+        await jobs.task
+        assert jobs.jobs[job['id']]['status'] == 'completed'
+
     asyncio.run(scenario())
 
 
