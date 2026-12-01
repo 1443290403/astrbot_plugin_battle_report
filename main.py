@@ -71,7 +71,8 @@ from .database import Database, DuplicateReportError, report_write_timings
 _SUBMIT_CMDS = ("发送", "/发送", "战报", "/战报")
 _LINEUP_CMDS = ("排表", "/排表")
 _AUTO_RECORD_CMD_RE = re.compile(r"/?(?:自动记录|auto)(?:\s+(.*))?", re.DOTALL)
-_AUTO_SCORE_RE = re.compile(r"[0-9](?:[^\S\r\n]*[:：][^\S\r\n]*)?[0-9]")
+# 比分之后可以跟备注。若下一段仍以数字开头，避免把长数字、日期或多个比分截成一场。
+_AUTO_SCORE_RE = re.compile(r"(?P<score>[0-9](?:[^\S\r\n]*[:：][^\S\r\n]*)?[0-9])(?![\W_]*\d)[^\r\n]*")
 
 # 查询类命令：新名称为主（去掉 战报 前缀），旧名称 战报Xxx 仍兼容
 _RANK_CMDS = ("排行", "/排行", "战报排行", "/战报排行")
@@ -131,7 +132,8 @@ def _automatic_score(event: AstrMessageEvent) -> tuple[int, int] | None:
     text = _onebot_group_text(event)
     if not text:
         return None
-    score = lineup.parse_score_token(text) if _AUTO_SCORE_RE.fullmatch(text) else None
+    match = _AUTO_SCORE_RE.fullmatch(text)
+    score = lineup.parse_score_token(match["score"]) if match else None
     return score if score != (0, 0) else None
 
 
@@ -487,7 +489,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.40.7")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.40.8")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)

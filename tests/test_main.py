@@ -286,6 +286,11 @@ def score_plugin(plugin_module, tmp_path):
     ('红莲@DYG', '20', '红莲(替)  0:2  红莲'),
     ('示例 玩家@KC', '2：0', '示例 玩家  2:0  鸽子'),
     ('红莲@KC', '20', '红莲(替)  2:0  红莲'),
+    ('红莲@KC', '21指教', '红莲(替)  2:1  红莲'),
+    ('红莲@DYG', '21太阳神', '红莲(替)  1:2  红莲'),
+    ('KC-红莲', '02 指教', '红莲(替)  0:2  红莲'),
+    ('KC-红莲', '12，太阳神', '红莲(替)  1:2  红莲'),
+    ('KC-红莲', '2 ： 0太阳神', '红莲(替)  2:0  红莲'),
 ])
 def test_automatic_score_matches_card_before_qq(plugin_module, score_plugin, card, score, expected):
     obj = score_plugin
@@ -299,7 +304,9 @@ def test_automatic_score_matches_card_before_qq(plugin_module, score_plugin, car
     obj.db.get_qq_players_for_teams.assert_not_awaited()
     ev.stop_event.assert_called_once()
     ev.send.assert_awaited_once()
-    assert expected in ev.send.await_args.args[0]
+    draft = ev.send.await_args.args[0]
+    assert expected in draft
+    assert '太阳神' not in draft and '指教' not in draft
     obj.db.insert_report.assert_not_awaited()
 
 
@@ -387,12 +394,19 @@ def test_automatic_score_uses_qq_binding_before_unbound_card(plugin_module, scor
         ev.send.assert_not_awaited()
 
 
-@pytest.mark.parametrize('case', ['off', 'mixed', 'slash', 'zero', 'multiline', 'reply', 'sticker', 'other', 'private', 'self'])
+@pytest.mark.parametrize('case', [
+    'off', 'mixed', 'slash', 'zero', 'multiline', 'reply', 'sticker', 'other', 'private', 'self',
+    'long_number', 'fullwidth_number', 'time', 'decimal', 'date', 'extra_score', 'multiline_note', 'zero_note',
+])
 def test_score_filter_does_not_wake_for_other_messages(plugin_module, score_plugin, case):
     obj = score_plugin
     if case != 'off':
         obj._auto_record_groups.add('100')
-    text = {'mixed': '我打了20', 'slash': '/20', 'zero': '00', 'multiline': '2\n0'}.get(case, '20')
+    text = {
+        'mixed': '我打了20', 'slash': '/20', 'zero': '00', 'multiline': '2\n0',
+        'long_number': '2026年', 'fullwidth_number': '21３', 'time': '21:30集合', 'decimal': '21.5',
+        'date': '21/12', 'extra_score': '21 02', 'multiline_note': '21\n太阳神', 'zero_note': '00太阳神',
+    }.get(case, '20')
     ev = score_event(plugin_module, text)
     if case in {'reply', 'sticker'}:
         ev.message_obj.raw_message['message'].insert(0, {'type': case, 'data': {}})

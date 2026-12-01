@@ -1,6 +1,6 @@
 # 战队对战战报插件 —— 需求文档（REQUIREMENTS.md）
 
-> 对应版本：`1.40.7`｜数据库 `SCHEMA_VERSION = 22`｜提交者按编号删除战报：2026-12-01
+> 对应版本：`1.40.8`｜数据库 `SCHEMA_VERSION = 22`｜自动记分识别比分备注：2026-12-01
 > 代码基准：本目录（`battle-report/`）当前工作区
 
 ---
@@ -581,6 +581,8 @@ v1.31.1：设置管理员成功后同步密码账号；DB就绪后用`get_team_a
 
 **自动记分开关（v1.38.1）**。`AutoRecordCommandFilter` 精确识别 `/auto` 和 `/自动记录`，可独立于全局唤醒前缀激活。群成员可设置当前 QQ 群的开关，保存前检查数据库就绪和群启用状态。OneBot 的白名单允许「记录」或「自动记录」即允许开关和裸比分处理，连接专属配置优先，全部屏蔽仍生效。
 
+**比分附备注（v1.40.8）**。`_automatic_score` 从单行 QQ 群纯文本的开头提取两位比分或单数字冒号比分，允许后接文字备注。比分后的首个文字或数字为数字时跳过，避免截取长数字、日期、时刻或并列比分。备注仅用于识别消息边界。填分继续使用 `parse_score_token` 和发送者视角，只更新唯一的待记对阵。
+
 **无队标名片匹配（v1.38.2）**。优先匹配带队标的名片，其次查询发送者在对阵双方战队的 QQ 绑定。名片没有匹配的队标且 QQ 在对阵两队都未绑定时，用完整群名片匹配去掉替补等标记后的参赛 ID。按战队和 ID 在整份草稿中去重，同一 ID 出现在双方时跳过，即使其中一边的对局已记分。身份唯一后仍由 `lineup.record_automatic_score` 定位唯一待记对阵并按发送者视角填分。
 
 ### M-11 群属性、流程帮助与提交限制
@@ -1140,7 +1142,7 @@ year = now.year - 1 if month > now.month else now.year
 | **改动态轮次入口** | ① RoundCommandFilter边界与中文/数字/斜杠 ② 平台首位过滤和路由器识别第N轮 ③ 自定义唤醒与@/前缀标志区别、稳定注册身份/partial与__wrapped__解包 ④ 群/DB/历史前置及round_cmd原文直发 ⑤ 实际StarManager绑定+显示名修改+WakingCheckStage+StarRequestSubStage整段验证及重复重载 | 自定义唤醒仅置is_wake，不能因is_at_or_wake_command=False静默退出；不可绕过平台配置或扩大普通聊天匹配 |
 | **改战报原文输出** | ① 排表/记录/轮次三个 handler 的 `_send_report_text` ② `lineup.normalize_duel_spacing` ③ handler 与格式保留测试 ④ README/M-10 | 成功正文不得回到回复整理流程；错误提示正常保留，禁群/私聊/参数检查不能绕过；只规范比分外部分隔，不压缩 ID 内空格 |
 | **改战报提交失败** | ① `_prepare_report_submission` 的授权与引用读取顺序 ② `_submit_report_chunk` 的逐份检查结果 ③ `_ReportSubmissionFailure.receipt` 原文回显 ④ 批量、自动、引用和平台回执测试 | 新增失败原因沿用统一结果类型。原文取本次提交的对应文本，批次编号来自接收顺序。 |
-| **改自动记分** | ① `AutoScoreFilter`、群开关和平台权限 ② 带队标名片、QQ 绑定及无队标名片匹配 ③ `lineup.record_automatic_score` ④ 群锁和草稿回显 ⑤ README、友谊群帮助及 OneBot 事件形状测试 | 开启的群处理独立比分。识别身份后，按唯一待记对阵和发送者视角填分 |
+| **改自动记分** | ① `AutoScoreFilter`、群开关和平台权限 ② 带队标名片、QQ 绑定及无队标名片匹配 ③ `lineup.record_automatic_score` ④ 群锁和草稿回显 ⑤ README、友谊群帮助及 OneBot 事件形状测试 | 开启的群处理单行文本开头的比分，允许后接备注。识别身份后，按唯一待记对阵和发送者视角填分 |
 | **新增一条命令** | ① `main.py` 加 handler + `@filter.command(name, alias={"/"+name})` ② `stats.HELP_SECTIONS` 加段（官方专用等车使用独立 HELP 和 `/帮助 等车`，不混入 OneBot 索引）③ `help_guide.WORKFLOWS` 对应流程补上使用场景 ④ 前置校验（选 `_group_check`/`_require_home`/`_admin_check`）⑤ `tests/` | 别名必须**同时注册带 `/` 与不带 `/`** 两种；`ALL_SECTIONS` 会自动纳入，不用改 |
 | **战报格式加一个头字段**（如 `裁判:`） | ① `parser` 加正则 + `BattleReport` 字段 ② `matches` 表加列 + `SCHEMA_VERSION` + 迁移 ③ `insert_report` ④ `lineup.generate_template` ⑤ 导出还原 `report_to_text`/`format_report` ⑥ CSV 表头 ⑦ **`_header_block` 的头部提取** | M-10：`战队:` 是 3 处的识别标志，别动它 |
 | **对局加一个属性**（如 出场序号/时长） | ① `Duel` dataclass ② `parse_battle_report` ③ `duels` 表 + 迁移 ④ `insert_report` ⑤ **所有读出 duels 的 SELECT**：`get_export_rows`、`get_reports_for_export`、`get_player_match_stats` ⑥ dict 组装处（`get_reports_for_export` 逐字段手写）⑦ `format_duels_block` 还原 ⑧ CSV 列 | ⑤⑥ 是"逐字段罗列"的写法，**漏一个字段就是静默丢数据** |
@@ -1479,7 +1481,7 @@ WHERE d.score_a = 0 AND d.score_b = 0 AND m.winner <> ''
 | `test_winner.py` | 人头赛 / KOF 胜负判定（含替补不扩容、同名首发与替补区分、TK 占位、判罚） |
 | `test_round_custom_filter_wakeup_does_not_require_at_or_prefix_flag`（test_main.py） | 自定义唤醒但@/前缀专用标志为False时，四种中文/数字/斜杠形式实际发送战报，保持双空格、不改全局标志、不入库 |
 | `test_rounds.py` | `/第N轮` 随机配对、未完赛选手排除、本轮胜者重新入池、最新败绩/平分淘汰、重复执行无追加、同名队隔离、后续轮次、记录后再匹配链路、指定对阵、紧凑比分、队对齐、部分成功 |
-| `test_main.py`、`test_database_stats.py` | 自动记分覆盖默认关闭、群管理开关、群及平台隔离、四种群名片格式、QQ 与战队联合匹配、右侧比分、并发草稿更新和 schema v22 重放 |
+| `test_main.py`、`test_database_stats.py` | 自动记分覆盖默认关闭、群开关、群及平台隔离、比分后接备注与数字边界、四种群名片格式、QQ 与战队联合匹配、右侧比分、并发草稿更新和 schema v22 重放 |
 | `test_record.py` | `/记录` 找未记录对阵、右侧选手、插入最新轮次 |
 | `test_lineup.py` | 名单解析、模板生成、TK 占位、种子可复现 |
 | `test_match_stats.py` | 友谊/无双计算（含漏记兜底回归）、**14 列排行**的单元格值/列对齐/并列名次、`format_player_record` 的踢馆三次数行、**`is_kof` 真值表与规则门控**。**v1.15.0 未改动且继续通过** —— 这是「未结算路径仍是 14 列、行为逐字不变」的验收。另含**文案口吻锚点**：抬头行断言含「喵」（如 `lines[0] == "🏆 个人积分榜（全部）喵～"`），而 `format_player_record` 断言**第二行数据行逐字不变** —— 语气只进句子、不进字段（§5-M10、§10.4-31） |
