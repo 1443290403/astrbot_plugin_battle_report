@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.40.5-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.40.6-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -123,8 +123,8 @@
 - 自动判定胜负并回复**战报 ID**（用于删除）、逐场对阵结果
 - 校验：战报必须包含本群绑定的战队；对局数不足 `min_duels`（默认 3）视为未完成；
   胜负未定会拒收并列出未填的对局
-- **重复提交会拒收**：内容一模一样的战报再次提交时，会提示已有记录及其 ID
-  （换个人提交、或在同一战队的另一个群再贴一遍，同样按重复处理）
+- **提交失败会给出原因和已取得的战报原文**。同一战队换人或换群提交相同内容也按重复处理，能查到旧记录时附上 ID。批量提交的失败回执按原提交顺序标注第几份。
+- 引用读取不到时会提示用 `/发送` 粘贴重试。权限和群设置检查在读取引用之前完成，直接粘贴的正文仍可随失败回执返回。
 - **禁止私聊提交**，包括超管；只有群聊属性为**战报群**的群可以提交（含引用、批量、踢馆报）
 - 完成战队及群属性设置后，主群、友谊群仍可查询；战队管理员或超管先用 `/群聊属性 战报群` 设置提交群
 - `战队:`、`战队：` 两种冒号均支持粘贴、引用、批量拆分和读取最近战报
@@ -514,7 +514,7 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.40.5 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.40.5.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.40.6 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.40.6.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
@@ -562,6 +562,10 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.40.6
+
+- `/发送` 与自动入库共用失败回执，格式、对局、重复、权限和入库失败统一标注原因并附已取得的原文。
 
 ### v1.40.5
 

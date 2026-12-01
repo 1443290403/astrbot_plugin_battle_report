@@ -1,6 +1,6 @@
 # 战队对战战报插件 —— 需求文档（REQUIREMENTS.md）
 
-> 对应版本：`1.40.5`｜数据库 `SCHEMA_VERSION = 22`｜战报站请求间隔：2026-12-01
+> 对应版本：`1.40.6`｜数据库 `SCHEMA_VERSION = 22`｜战报提交失败回执：2026-12-01
 > 代码基准：本目录（`battle-report/`）当前工作区
 
 ---
@@ -436,6 +436,8 @@ v1.36.4 起，`stats.compute_trend_points` 从查询范围内每月首个有友�
 ---
 
 ### M-10 平台消息收发（QQ 适配器口径）
+
+**战报提交失败回执（v1.40.6）。** 自动提交与 `/发送` 共享失败回执格式。逐份业务失败返回原因、可选详情和提示，由 `_ReportSubmissionFailure.receipt` 从对应批次原文生成回执。SnowLuma 多份回执按最多 100 个节点转发。
 
 **动态处理器身份（v1.29.5）：** AstrBot StarManager在构造插件后用partial(raw_handler, instance)绑定回调，initialize又将round_cmd的显示名改为/第N轮。partial没有__name__，不得因此把动态处理器当未知入口移出activated_handlers。platform_policy.handler_command优先读取handler_full_name中精确匹配handler_module_path前缀的原函数名；缺完整元数据时解包partial及__wrapped__，用seen防循环，再兜底原handler_name。不能通过显示名或消息文本放行任意处理器，原平台配置仍是授权来源。构造期过滤与运行期路由共用同一身份解析；重载时过滤器指向新实例。注册/显示名/包装的变化不影响指令权限键第N轮。
 
@@ -929,7 +931,7 @@ year = now.year - 1 if month > now.month else now.year
 
 | 编号 | 命令 | 入口 | 行为 |
 |---|---|---|---|
-| **F-04** | 直接发单份战报，或 `/发送`（别名 `/战报`） | `auto_submit_report` / `submit_report` → `_submit_report` | 友谊赛与踢馆按首行分流。自动入口和显式指令共用解析、校验、写库和回执 |
+| **F-04** | 直接发单份战报，或 `/发送`（别名 `/战报`） | `auto_submit_report` / `submit_report` → `_submit_report` | 友谊赛与踢馆按首行分流。两条入口共用解析、校验、写库和回执。失败标注原因并附已取得的战报文本，重复提交附可用的原记录 ID |
 
 自动入口仅接收成员直接发出的单份纯文本。`SingleReportFilter` 识别战报首行及正文结构，`split_reports` 必须正好拆出一份。OneBot 同时检查原始消息段，引用、合并转发或附件走显式 `/发送`。两条入口共用平台「发送」权限以及以下校验。
 
@@ -937,17 +939,17 @@ year = now.year - 1 if month > now.month else now.year
 
 1. 无群号立即拒绝私聊；随后 `_group_check()` 检查数据库就绪与群启用。
 2. 本群属性必须为战报群，必须已绑定战队；开启 `submit_requires_admin` 时额外 `_is_manager` 校验。
-3. 对显式指令，无参数且无引用时提示用法。
+3. 显式指令的粘贴内容可随前置检查失败回执返回。授权成功后才读取引用消息，无正文时按缺少内容或引用读取失败给出具体提示。自动入口在群禁用、数据库未就绪或群用途未匹配时保持静默。
 4. 自动入口交付单份纯文本。显式指令优先从引用消息提取（含合并转发、节点内多报），否则 `split_reports` 拆分粘贴文本。
 5. 逐份解析，失败不阻断其他份；友谊/踢馆按首行分流。
-6. `report.group_id` 只取本群号，不读取地点作为群号。
-7. `home_team` 只取本群绑定战队。
+6. `home_team` 只取本群绑定战队。
+7. 每份独立校验，失败返回结构化原因并继续处理其余记录。
 8. **战报的两侧队标之一必须包含本群绑定战队**，否则阻止（v1.12.15 新增；踢馆报即 `home_team ∈ (team_a, team_b)`，同一段代码成立，无需分支）
 9. **对局数 < `min_duels`（配置，默认 3）直接拒** —— **踢馆报豁免**（踢馆天然只有 1~5 局，`min_duels` 默认 3 会误杀）
 10. **胜负未定（`winner is None`）拒录**，并列出未填比分的对局（踢馆报列出的对局不带轮次前缀）
 11. **内容指纹已存在 → 拒收**（`DuplicateReportError`，提示已有 ID），见 §5-M12
-12. 入库 `matches` + `duels` + `player_ids`（单事务）
-13. 回复：ID、对阵、胜负、逐场结果；成功集与失败集**分开**回复（各 ≥2 条则合并转发）。踢馆报的回复走 `lineup.format_raid_results`（逐场 `踢馆方 分数 守馆方` + `✅/❌ 进攻(防守)成功/失败`，**措辞视角 = 提交方战队**，见 §5-M13 展示口径；另附一行结论：踢馆成功/守馆成功 + 防守者人数 + 是否含馆主 + 点数）
+12. `report.group_id` 取本群号，写入 `matches`、`duels` 和 `player_ids` 使用单事务。写库异常在服务器记录诊断，回执提供安全的用户提示。
+13. 成功回执包含 ID、对阵、胜负、逐场结果。踢馆用 `lineup.format_raid_results` 按提交方战队视角展示。失败回执按原批次顺序显示编号、原因和该份原文。成功与失败分别发送，SnowLuma 多份回执按合并转发方式打包。
 
 **依赖口径：** M-01、M-02、M-03、M-04、M-05、M-06、M-07、M-10、M-12、**M-13（踢馆）**
 
@@ -1137,6 +1139,7 @@ year = now.year - 1 if month > now.month else now.year
 | **改排行点评** | ① `ranking` 的先发榜单/后点评路径及 `_ranking_commentary` ② `_ai_persona_prompt` 的插件统一人格解析 ③ `ranking_ai_comment`/`ai_persona_id` 配置四处 ④ `tests/test_main.py`、主群帮助与预览 | 复用本次查询的月份、范围与展示函数；不因图片提前 return 漏点评，不把 LLM 失败报成数据库查询失败，不另算积分或导入聊天历史 |
 | **改动态轮次入口** | ① RoundCommandFilter边界与中文/数字/斜杠 ② 平台首位过滤和路由器识别第N轮 ③ 自定义唤醒与@/前缀标志区别、稳定注册身份/partial与__wrapped__解包 ④ 群/DB/历史前置及round_cmd原文直发 ⑤ 实际StarManager绑定+显示名修改+WakingCheckStage+StarRequestSubStage整段验证及重复重载 | 自定义唤醒仅置is_wake，不能因is_at_or_wake_command=False静默退出；不可绕过平台配置或扩大普通聊天匹配 |
 | **改战报原文输出** | ① 排表/记录/轮次三个 handler 的 `_send_report_text` ② `lineup.normalize_duel_spacing` ③ handler 与格式保留测试 ④ README/M-10 | 成功正文不得回到回复整理流程；错误提示正常保留，禁群/私聊/参数检查不能绕过；只规范比分外部分隔，不压缩 ID 内空格 |
+| **改战报提交失败** | ① `_prepare_report_submission` 的授权与引用读取顺序 ② `_submit_report_chunk` 的逐份检查结果 ③ `_ReportSubmissionFailure.receipt` 原文回显 ④ 批量、自动、引用和平台回执测试 | 新增失败原因沿用统一结果类型。原文取本次提交的对应文本，批次编号来自接收顺序。 |
 | **改自动记分** | ① `AutoScoreFilter`、群开关和平台权限 ② 带队标名片、QQ 绑定及无队标名片匹配 ③ `lineup.record_automatic_score` ④ 群锁和草稿回显 ⑤ README、友谊群帮助及 OneBot 事件形状测试 | 开启的群处理独立比分。识别身份后，按唯一待记对阵和发送者视角填分 |
 | **新增一条命令** | ① `main.py` 加 handler + `@filter.command(name, alias={"/"+name})` ② `stats.HELP_SECTIONS` 加段（官方专用等车使用独立 HELP 和 `/帮助 等车`，不混入 OneBot 索引）③ `help_guide.WORKFLOWS` 对应流程补上使用场景 ④ 前置校验（选 `_group_check`/`_require_home`/`_admin_check`）⑤ `tests/` | 别名必须**同时注册带 `/` 与不带 `/`** 两种；`ALL_SECTIONS` 会自动纳入，不用改 |
 | **战报格式加一个头字段**（如 `裁判:`） | ① `parser` 加正则 + `BattleReport` 字段 ② `matches` 表加列 + `SCHEMA_VERSION` + 迁移 ③ `insert_report` ④ `lineup.generate_template` ⑤ 导出还原 `report_to_text`/`format_report` ⑥ CSV 表头 ⑦ **`_header_block` 的头部提取** | M-10：`战队:` 是 3 处的识别标志，别动它 |
@@ -1452,6 +1455,7 @@ WHERE d.score_a = 0 AND d.score_b = 0 AND m.winner <> ''
 
 | 测试文件 | 覆盖 |
 |---|---|
+| `test_main.py` 战报提交回执 | 自动与显式提交、前置检查、引用读取、重复 ID、写库失败、原文空格、混合批次顺序与 SnowLuma 合并转发 |
 | `test_database_stats.py`、`test_main.py` 与 `test_team_webui.py` | 本地删除事务、群内本人撤销、管理员授权与撤权、并发重复删除、对局清理、原文逐字返回与旧记录缺原文 |
 | `test_superpre.py`、`test_main.py` 与 `test_web_management.py` | 官方链接、流式字节进度、备用源与取消、失败保留缓存、群下载回执和并发去重、子文件夹核对、删除后重传及查询失败、OneBot 超管和群聊权限、后台进度接口鉴权及数据库离线读取 |
 | `test_report_dispatch.py` | 模拟 OneBot：准备不发送、确认幂等、typed text/双空格、分包/多收件人、跳过成功/unknown、管理员复核、官方连接拒绝、账号校验、深拷贝/过期、重启不重放、取消和落盘失败 |

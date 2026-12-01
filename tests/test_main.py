@@ -1915,19 +1915,25 @@ def test_automatic_report_cannot_bypass_existing_submission_checks(auto_report_s
 
     responses = asyncio.run(collect(obj.auto_submit_report(ev)))
     if expected:
-        assert expected in responses[0]
+        assert len(responses) == 1
+        assert expected in responses[0] and '失败原因：' in responses[0]
+        assert responses[0].endswith('📄 战报原文：\n' + text)
     else:
         assert responses == []
     obj.db.insert_report.assert_not_awaited()
     ev.bot.call_action.assert_not_awaited()
 
 
-def test_automatic_report_reuses_duplicate_receipt(auto_report_setup, plugin_module):
+@pytest.mark.parametrize('existing_id', [27, None])
+def test_automatic_duplicate_receipt_contains_attempted_report(auto_report_setup, plugin_module, existing_id):
     obj, make_event = auto_report_setup
-    ev = make_event(report())
-    obj.db.insert_report.side_effect = plugin_module.DuplicateReportError(27)
+    text = report().replace('甲 2:0 乙', '甲  2:0  乙')
+    ev = make_event(text)
+    obj.db.insert_report.side_effect = plugin_module.DuplicateReportError(existing_id)
     response = asyncio.run(collect(obj.auto_submit_report(ev)))[0]
-    assert '已经有了' in response and 'ID 27' in response
+    assert '失败原因：重复提交' in response and '已经有了' in response
+    assert ('ID 27' in response) is (existing_id is not None)
+    assert response.endswith('📄 战报原文：\n' + text)
     obj.db.insert_report.assert_awaited_once()
 
 
@@ -1954,6 +1960,82 @@ def test_manual_send_still_submits_multiple_reports_from_forward(auto_report_set
     ]
     assert len(asyncio.run(collect(obj.submit_report(ev)))) == 1
     assert [c.args[0].team_b for c in obj.db.insert_report.await_args_list] == ['DYG', 'BAR']
+
+
+def test_batch_submission_reports_number_reason_and_exact_failed_text_in_order(auto_report_setup, plugin_module):
+    obj, make_event = auto_report_setup
+    duplicate = report().replace('甲 2:0 乙', '甲  2:0  乙')
+    malformed = report(team='BAR').replace('2026.08.01', '2026.13.01')
+    db_failure = report(team='ABC')
+    success = report(team='XYZ')
+    originals = (duplicate, malformed, db_failure, success)
+    ev = make_event('/发送\n' + '\n'.join(originals))
+    obj.db.insert_report.side_effect = [plugin_module.DuplicateReportError(27), OSError('internal detail'), 88]
+
+    saved, forwarded = asyncio.run(collect(obj.submit_report(ev)))
+    assert 'ID 88' in saved and 'XYZ' in saved
+    nodes = forwarded[0].args[0]
+    failures = [node.content[0].args[0] for node in nodes]
+    assert len(failures) == 3
+    for number, (receipt, reason, original) in enumerate(zip(failures, ('重复提交', '格式错误', '入库失败'), originals), 1):
+        assert f'第 {number} 份战报提交失败' in receipt and f'失败原因：{reason}' in receipt
+        assert receipt.endswith('📄 战报原文：\n' + original)
+    assert 'ID 27' in failures[0] and 'internal detail' not in failures[2]
+    assert obj.db.insert_report.await_count == 3
+
+
+@pytest.mark.parametrize(('case', 'reason'), [
+    ('private', '禁止私聊提交'), ('disabled', '群功能已禁用'), ('offline', '数据库不可用'),
+    ('settings_error', '群设置查询失败'), ('wrong_group', '只有战报群可以提交'),
+    ('missing_setup', '群设置未完成'), ('not_admin', '提交权限不足'), ('permission_error', '权限查询失败'),
+])
+def test_manual_submission_rejection_echoes_paste_before_any_quote_lookup(auto_report_setup, plugin_module, case, reason):
+    obj, make_event = auto_report_setup
+    text = report().replace('甲 2:0 乙', '甲  2:0  乙')
+    ev = make_event('/发送\n' + text, group='' if case == 'private' else '100')
+    ev.get_messages = lambda: [plugin_module.Reply(id='42')]
+    if case == 'disabled':
+        obj.db.get_group_ban.return_value = True
+    elif case == 'offline':
+        obj.db_ready = False
+    elif case == 'settings_error':
+        obj.db.get_group_home.side_effect = OSError('internal settings error')
+    elif case == 'wrong_group':
+        obj.db.get_group_chat_type_setting.return_value = '友谊群'
+    elif case == 'missing_setup':
+        obj.db.get_group_home.return_value = None
+    elif case in ('not_admin', 'permission_error'):
+        obj.config['submit_requires_admin'] = True
+        obj._is_manager = AsyncMock(return_value=False,
+                                   side_effect=OSError('internal permission error') if case == 'permission_error' else None)
+
+    response, = asyncio.run(collect(obj.submit_report(ev)))
+    assert f'失败原因：{reason}' in response
+    assert response.endswith('📄 战报原文：\n' + text)
+    assert 'internal' not in response
+    ev.bot.call_action.assert_not_awaited()
+    obj.db.insert_report.assert_not_awaited()
+
+
+def test_reference_duplicate_echoes_retrieved_report_and_unreadable_reference_explains_failure(auto_report_setup, plugin_module):
+    obj, make_event = auto_report_setup
+    text = report().replace('甲 2:0 乙', '甲  2:0  乙')
+    ev = make_event('/发送')
+    ev.get_messages = lambda: [plugin_module.Reply(id='42')]
+    ev.bot.call_action.return_value = {'message': [{'type': 'text', 'data': {'text': text}}]}
+    obj.db.insert_report.side_effect = plugin_module.DuplicateReportError(27)
+
+    response, = asyncio.run(collect(obj.submit_report(ev)))
+    assert '失败原因：重复提交' in response and response.endswith('📄 战报原文：\n' + text)
+    obj.db.insert_report.reset_mock()
+    ev.bot.call_action.side_effect = OSError('reference unavailable')
+    response, = asyncio.run(collect(obj.submit_report(ev)))
+    assert '失败原因：引用中未能读取到战报' in response and '战报原文' not in response
+    obj.db.insert_report.assert_not_awaited()
+
+    ev.get_message_str = lambda: '/发送\n' + text
+    response, = asyncio.run(collect(obj.submit_report(ev)))
+    assert '失败原因：重复提交' in response and response.endswith('📄 战报原文：\n' + text)
 
 
 @pytest.mark.parametrize('super_admin', [False, True])

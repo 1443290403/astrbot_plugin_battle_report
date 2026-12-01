@@ -152,6 +152,21 @@ class _RecentDrafts:
     sent_at: float = 0
 
 
+@dataclass(frozen=True)
+class _ReportSubmissionFailure:
+    reason: str
+    detail: str = ""
+    hint: str = ""
+
+    def receipt(self, original: str, number: int | None = None) -> str:
+        subject = f"第 {number} 份战报" if number is not None else "战报"
+        lines = [f"❌ {subject}提交失败喵。", f"失败原因：{self.reason}"]
+        lines.extend(text for text in (self.detail, self.hint) if text)
+        if original:
+            lines.extend(("", "📄 战报原文：", original))
+        return "\n".join(lines)
+
+
 _REPORT_REPLY_TIMING = "battle_report.reply_timing"
 
 
@@ -472,7 +487,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.40.5")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.40.6")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -2475,233 +2490,181 @@ class BattleReportPlugin(Star):
     async def _prepare_report_submission(
         self, event: AstrMessageEvent, automatic_report: str | None, timing: _ReportTiming,
     ):
+        automatic = automatic_report is not None
+        payload = automatic_report if automatic else _strip_command(event.get_message_str(), _SUBMIT_CMDS)
+
+        def reject(reason: str, detail: str = "", hint: str = ""):
+            return event.plain_result(_ReportSubmissionFailure(reason, detail, hint).receipt(payload))
+
         group_id = event.get_group_id()
         if not group_id:
-            yield event.plain_result("❌ 禁止私聊提交战报喵，请到本战队的战报群使用 /发送。")
+            yield reject("禁止私聊提交", "请到本战队的战报群使用 /发送。")
             return
-        with timing.measure("group_check"):
-            err = await self._group_check(event)
+        try:
+            with timing.measure("group_check"):
+                err = await self._group_check(event)
+            if not err:
+                with timing.measure("group_settings"):
+                    home_team, role = await self._get_group_settings(group_id)
+        except Exception:
+            logger.exception("战报提交读取群设置失败")
+            if not automatic:
+                yield reject("群设置查询失败", "暂时无法核验本群的提交设置，请稍后重试喵。")
+            return
         if err:
-            if automatic_report is None:
-                yield event.plain_result(err)
+            if not automatic:
+                reason = "数据库不可用" if self._check_db() else "群功能已禁用"
+                yield reject(reason, err)
             return
-        with timing.measure("group_settings"):
-            home_team, role = await self._get_group_settings(group_id)
-        if automatic_report is not None:
+
+        if automatic:
             if role != help_guide.REPORT_GROUP:
                 return
             event.should_call_llm(True)
         if not home_team or role is None:
-            yield event.plain_result(help_guide.render_setup_guide(
+            yield reject("群设置未完成", help_guide.render_setup_guide(
                 home_team, role, required_type="战报群",
             ))
             return
         if role != help_guide.REPORT_GROUP:
-            yield event.plain_result(
-                f"❌ 只有战报群可以提交战报喵，本群用途是{role}，请把完整战报发到本战队的战报群。\n"
-                "发 /帮助 战报群 可以先查看提交、修改和删除流程。"
+            yield reject(
+                "只有战报群可以提交",
+                f"本群用途是{role}，请把完整战报发到本战队的战报群喵。",
+                "发 /帮助 战报群 可以先查看提交、修改和删除流程。",
             )
             return
         if self.config.get("submit_requires_admin", False):
-            with timing.measure("permission"):
-                can_submit = await self._is_manager(event)
+            try:
+                with timing.measure("permission"):
+                    can_submit = await self._is_manager(event)
+            except Exception:
+                logger.exception("战报提交权限查询失败")
+                yield reject("权限查询失败", "暂时无法核验提交权限，请稍后重试喵。")
+                return
             if not can_submit:
-                yield event.plain_result("❌ 当前配置下只有战队管理员、群管理/群主或 AstrBot 管理员能提交战报喵。")
+                yield reject("提交权限不足", "当前配置下只有战队管理员、群管理/群主或 AstrBot 管理员能提交战报喵。")
                 return
 
         from_reply = False
-        if automatic_report is not None:
-            report_chunks = [automatic_report]
+        if automatic:
+            report_chunks = [payload]
         else:
-            payload = _strip_command(event.get_message_str(), _SUBMIT_CMDS)
-            if not payload.strip() and not await self._has_reply(event):
-                yield event.plain_result(
-                    "把战报给我喵～\n"
-                    "· /发送 + 直接粘贴战报文本\n"
-                    "· 或引用合并转发的那条战报消息，再发 /发送"
-                )
-                return
-            # 显式提交优先从回复引用（含合并转发）提取战报。
-            with timing.measure("reply_lookup"):
-                reply_reports = await self._extract_reply_reports(event)
+            has_reply = await self._has_reply(event)
+            reply_reports = None
+            if has_reply:
+                try:
+                    with timing.measure("reply_lookup"):
+                        reply_reports = await self._extract_reply_reports(event)
+                except Exception:
+                    logger.exception("战报提交读取引用失败")
             from_reply = bool(reply_reports)
             report_chunks = reply_reports or split_reports(payload)
             if not report_chunks:
-                yield event.plain_result("❌ 战报是空的喵…")
+                if has_reply:
+                    yield reject("引用中未能读取到战报", "请用 /发送 粘贴完整战报重试喵。")
+                else:
+                    yield reject("缺少战报内容", "请在 /发送 后粘贴战报，或引用包含战报的原消息再发 /发送。")
                 return
 
-        # 逐个解析：失败不阻断后续战报，记录报错（含行号）后跳过该份
-        reply_hint = (
-            "\n\n请用 /发送 粘贴完整战报重试喵。"
-            if from_reply else ""
-        )
-        parsed: list = []
-        fail_msgs: list[str] = []
-        for i, chunk in enumerate(report_chunks, 1):
-            with timing.measure("parse"):
-                result = _parse_chunk(chunk)
-            if result.errors:
-                fail_msgs.append(
-                    f"❌ 第 {i} 份战报看不懂喵：\n"
-                    + "\n".join(result.errors)
-                    + "\n\n📄 战报原文：\n" + chunk.strip()
-                    + reply_hint
-                    + "\n\n" + _FORMAT_EXAMPLE
-                )
-                continue
-            parsed.append((i, result.report, result.warnings, chunk))
-
-        if not parsed:
-            for x in self._send_responses(event, fail_msgs):
-                yield x
-            return
-
-        # 单份战报的最少对局数（默认 3）。只作提交前置条件，与排名的
-        # min_games 门槛无关；2 人赛制的战队可通过配置放行。
-        min_duels = max(1, int(self.config.get("min_duels", 3) or 3))
-
-        # 逐个提交：成功与失败分两个回复集合
-        success_responses: list[str] = []
-        failure_responses: list[str] = list(fail_msgs)
-        for i, report, warnings, chunk in parsed:
-            report.group_id = group_id
-            report.submitted_by = event.get_sender_id()
-            report.submitted_name = event.get_sender_name()
-            report.created_at = int(time.time())
-
-            # 战报对阵必须包含本群绑定的战队，否则阻止发送（防止误归队/脏队标入库）
-            if home_team not in (report.team_a, report.team_b):
-                failure_responses.append(
-                    f"❌ 第 {i} 份战报"
-                    f"未包含本群战队「{home_team}」喵：\n"
-                    f"{report.team_a} VS {report.team_b} | {report.match_time}\n"
-                    f"📄 战报原文：\n{chunk.strip()}"
-                )
-                continue
-
-            # 未完成对局：对阵数低于 min_duels（默认 3，2 人赛制的战队可调小）。
-            # **踢馆报不设这个门槛**：首轮就被终结、无人守馆都是合法且完整的
-            # 踢馆记录（对阵数 1 或 0），卡门槛会把它们全挡掉。
-            if report.kind != KIND_RAID and len(report.duels) < min_duels:
-                failure_responses.append(
-                    f"❌ 第 {i} 份战报对局不足喵"
-                    f"，需要至少 {min_duels} 场，当前 {len(report.duels)} 场：\n"
-                    f"{report.team_a} VS {report.team_b} | {report.match_time}\n"
-                    f"📄 战报原文：\n{chunk.strip()}"
-                )
-                continue
-
-            # 判定胜者：胜负未定则不记录
-            with timing.measure("validate"):
-                winner = determine_match_winner(report)
-            if winner is None:
-                if report.kind == KIND_RAID:
-                    # 踢馆没有轮次，也没拿 0:0 当「未完成」的口径（0:0 就是空位）
-                    unfinished = [
-                        f"{d.player_a} {d.score_a}:{d.score_b} {d.player_b}"
-                        for d in report.duels
-                        if d.score_a == d.score_b and d.score_a > 0
-                    ]
-                else:
-                    unfinished = [
-                        f"第{_int_to_cn(d.round_no)}轮 {d.player_a} 0:0 {d.player_b}"
-                        for d in report.duels if d.score_a == 0 and d.score_b == 0
-                    ]
-                msg = (
-                    f"❌ 第 {i} 份比赛还没分出胜负喵，先不记了：\n"
-                    + (
-                        f"{report.team_a} 踢馆 {report.team_b} | {report.match_time}"
-                        if report.kind == KIND_RAID
-                        else f"{report.team_a} VS {report.team_b} | {report.match_time}"
-                    )
-                )
-                if unfinished:
-                    msg += "\n这些对局还空着比分喵：\n" + "\n".join(unfinished)
-                msg += (
-                    "\n📄 战报原文：\n" + chunk.strip()
-                    + "\n请填好比分后重新提交喵。"
-                )
-                failure_responses.append(msg)
-                continue
-
-            if report.kind == KIND_RAID:
-                # 踢馆的胜负说法与友谊赛不同：踢馆方赢=踢破，守馆方赢=守馆成功
-                home_win = home_team == winner
-                if home_team == report.team_b:
-                    home_result = (
-                        f"🛡️ {home_team} 守馆成功喵！(๑•̀ㅂ•́)و"
-                        if home_win
-                        else f"💀 {home_team} 被踢破了喵…"
-                    )
-                elif home_team == report.team_a:
-                    home_result = (
-                        f"⚔️ {home_team} 踢馆成功喵！(๑•̀ㅂ•́)و"
-                        if home_win
-                        else f"💀 {home_team} 踢馆失败了喵…"
-                    )
-                else:
-                    home_result = f"本场胜者是 {winner} 喵"
-            elif home_team == winner:
-                home_result = f"🏆 {home_team} 赢啦喵！(=^･ω･^=)"
-            elif home_team in (report.team_a, report.team_b):
-                home_result = f"💀 {home_team} 输掉了喵…"
-            else:
-                home_result = f"本场胜者是 {winner} 喵"
-
+        successes: list[str] = []
+        failures: list[str] = []
+        for number, chunk in enumerate(report_chunks, 1):
             try:
-                with timing.write():
-                    match_id = await self.db.insert_report(report, winner, home_team, chunk)
-            except DuplicateReportError as e:
-                # match_id 为 None：并发兜底下没回查到对方（刚被删）。降级提示。
-                if e.match_id:
-                    hint = (
-                        f"要是原来那条记错了，可以用 /战报删除 {e.match_id} "
-                        f"删掉再重新发喵。"
-                    )
-                else:
-                    hint = "要是原来那条记错了，先把旧记录删掉再重发喵。"
-                failure_responses.append(
-                    f"⚠️ 第 {i} 份战报已经有了喵"
-                    f"（ID {e.match_id or '未知'}），跳过：\n"
-                    f"{report.team_a} VS {report.team_b} | {report.match_time}\n"
-                    f"{hint}"
-                )
-                continue
-            except Exception as e:
-                logger.exception("战报入库失败")
-                failure_responses.append(
-                    f"❌ 写不进去喵：{report.team_a} VS {report.team_b} | {report.match_time}\n{e}"
-                )
-                continue
-
-            timing.log("入库完成", report_id=match_id)
-
-            # 汇总 + 每场对阵结果（供核对）
-            if report.kind == KIND_RAID:
-                summary = (
-                    f"✅ 踢馆战报记好啦喵～（ID {match_id}）\n"
-                    f"{report.team_a} 踢馆 {report.team_b} | {report.match_time} | "
-                    f"共 {len(report.duels)} 局\n"
-                    f"{home_result}\n"
-                    f"{format_raid_results(report, home_team)}"
-                )
+                outcome = await self._submit_report_chunk(event, home_team, chunk, timing, from_reply=from_reply)
+            except Exception:
+                logger.exception("第 %d 份战报处理失败", number)
+                outcome = _ReportSubmissionFailure("处理异常", "这份战报处理失败，请稍后重试喵。")
+            if isinstance(outcome, _ReportSubmissionFailure):
+                failures.append(outcome.receipt(chunk, number))
             else:
-                summary = (
-                    f"✅ 战报记好啦喵～（ID {match_id}）\n"
-                    f"{report.team_a} VS {report.team_b} | {report.match_time} | "
-                    f"共 {len(report.duels)} 局\n"
-                    f"{home_result}\n"
-                    f"{format_duel_results(report, home_team)}"
-                )
-            success_responses.append(summary)
-            if warnings:
-                success_responses.append("⚠️ 解析时有点小警告喵：\n" + "\n".join(warnings))
+                successes.extend(outcome)
 
-        # 成功集与失败集分别发送（各自 ≥2 条合并转发，每条最多 100 个节点）
-        for x in self._send_responses(event, success_responses):
-            yield x
-        for x in self._send_responses(event, failure_responses):
-            yield x
+        for responses in (successes, failures):
+            for response in self._send_responses(event, responses):
+                yield response
+
+    async def _submit_report_chunk(
+        self, event: AstrMessageEvent, home_team: str, chunk: str, timing: _ReportTiming, *, from_reply: bool,
+    ) -> list[str] | _ReportSubmissionFailure:
+        with timing.measure("parse"):
+            result = _parse_chunk(chunk)
+        if result.errors or result.report is None:
+            hint = _FORMAT_EXAMPLE
+            if from_reply:
+                hint = "请用 /发送 粘贴完整战报重试喵。\n\n" + hint
+            return _ReportSubmissionFailure("格式错误", "\n".join(result.errors), hint)
+
+        report = result.report
+        raid = report.kind == KIND_RAID
+        separator = "踢馆" if raid else "VS"
+        overview = f"{report.team_a} {separator} {report.team_b} | {report.match_time}"
+        if home_team not in (report.team_a, report.team_b):
+            return _ReportSubmissionFailure("战队不匹配", f"未包含本群战队「{home_team}」。\n{overview}")
+
+        # 踢馆可以只有一局或无人守馆。最少对局数仅用于友谊战报。
+        if not raid:
+            min_duels = max(1, int(self.config.get("min_duels", 3) or 3))
+            if len(report.duels) < min_duels:
+                return _ReportSubmissionFailure(
+                    "对局不足", f"{overview}\n至少需要 {min_duels} 场，当前 {len(report.duels)} 场。",
+                )
+
+        with timing.measure("validate"):
+            winner = determine_match_winner(report)
+        if winner is None:
+            if raid:
+                unfinished = [
+                    f"{d.player_a} {d.score_a}:{d.score_b} {d.player_b}"
+                    for d in report.duels if d.score_a == d.score_b and d.score_a > 0
+                ]
+            else:
+                unfinished = [
+                    f"第{_int_to_cn(d.round_no)}轮 {d.player_a} 0:0 {d.player_b}"
+                    for d in report.duels if d.score_a == 0 and d.score_b == 0
+                ]
+            detail = overview
+            if unfinished:
+                detail += "\n待确认的对局：\n" + "\n".join(unfinished)
+            return _ReportSubmissionFailure("比赛还没分出胜负", detail, "请填好比分后重新提交喵。")
+
+        report.group_id = event.get_group_id()
+        report.submitted_by = event.get_sender_id()
+        report.submitted_name = event.get_sender_name()
+        report.created_at = int(time.time())
+
+        home_win = home_team == winner
+        if raid:
+            title = "踢馆战报"
+            if home_team == report.team_b:
+                home_result = f"🛡️ {home_team} 守馆成功喵！(๑•̀ㅂ•́)و" if home_win else f"💀 {home_team} 被踢破了喵…"
+            else:
+                home_result = f"⚔️ {home_team} 踢馆成功喵！(๑•̀ㅂ•́)و" if home_win else f"💀 {home_team} 踢馆失败了喵…"
+            details = format_raid_results(report, home_team)
+        else:
+            title = "战报"
+            home_result = f"🏆 {home_team} 赢啦喵！(=^･ω･^=)" if home_win else f"💀 {home_team} 输掉了喵…"
+            details = format_duel_results(report, home_team)
+        summary = f"{overview} | 共 {len(report.duels)} 局\n{home_result}\n{details}"
+
+        try:
+            with timing.write():
+                match_id = await self.db.insert_report(report, winner, home_team, chunk)
+        except DuplicateReportError as exc:
+            duplicate = "相同战报已经有了喵。"
+            hint = "若需修正，请先删除旧记录，再提交正确的战报喵。"
+            if exc.match_id is not None:
+                duplicate = f"相同战报已经有了喵（ID {exc.match_id}）。"
+                hint = f"若需修正，可请管理员用 /战报删除 {exc.match_id} 删除旧记录，再重新提交喵。"
+            return _ReportSubmissionFailure("重复提交", f"{duplicate}\n{overview}", hint)
+        except Exception:
+            logger.exception("战报入库失败")
+            return _ReportSubmissionFailure("入库失败", overview, "请稍后重试喵。")
+
+        timing.log("入库完成", report_id=match_id)
+        responses = [f"✅ {title}记好啦喵～（ID {match_id}）\n{summary}"]
+        if result.warnings:
+            responses.append("⚠️ 解析时有点小警告喵：\n" + "\n".join(result.warnings))
+        return responses
 
     # ---------- 查询 ----------
 
