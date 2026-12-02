@@ -3,7 +3,7 @@ import asyncio
 import json
 from datetime import datetime, timezone
 from urllib.parse import unquote
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import official_queue as queue
@@ -325,6 +325,69 @@ def test_failed_notice_survives_restart_then_retries_at_four_minutes(setup_queue
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize('failure', [
+    {'code': 40034105, 'message': 'permission denied'},
+    RuntimeError('主动消息失败, 无权限'),
+])
+def test_proactive_permission_denial_waits_for_passive_reply_across_restart(setup_queue, failure):
+    service, clock, send, act = setup_queue
+    log = service.log = Mock()
+
+    async def send_notice(scope, text, buttons, reply):
+        if reply:
+            return {'id': 'sent'}
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+    async def scenario():
+        await act()
+        send.side_effect = send_notice
+        clock[0] = queue.GATHER_TIMEOUT
+        await service.tick()
+        assert send.await_args.args[3] == {}
+        notice, = service.room(SCOPE)['outbox']
+        assert notice['awaiting_passive_reply']
+        log.warning.assert_called_once()
+        log.exception.assert_not_called()
+
+        restored = queue.WaitingQueues(service.path, send, service.profile, service.bind,
+                                      clock=lambda: clock[0], log=log)
+        attempts = send.await_count
+        clock[0] += 2 * queue.REFRESH
+        await restored.tick()
+        assert send.await_count == attempts
+        await restored.execute(SCOPE, '等车帮助', '', 'u1', '群名片', 'new-reply')
+        assert not restored.room(SCOPE)['outbox']
+        notification, help_reply = send.await_args_list[attempts:]
+        assert '已自动解散' in notification.args[1]
+        assert notification.args[3] == {'msg_id': 'new-reply', 'msg_seq': 1}
+        assert help_reply.args[3] == {'msg_id': 'new-reply', 'msg_seq': 2}
+
+    asyncio.run(scenario())
+
+
+def test_draining_deferred_notices_reserves_a_passive_reply_for_the_command(setup_queue):
+    service, _, send, act = setup_queue
+
+    async def scenario():
+        await act()
+        room = service.room(SCOPE)
+        with service.edit():
+            for number in range(1, 5):
+                service.notify(room, f'{number}号车已自动解散喵。', ['u1'])
+                room['outbox'][-1]['awaiting_passive_reply'] = True
+        send.reset_mock()
+        await act('等车帮助')
+        assert [call.args[3]['msg_seq'] for call in send.await_args_list] == [1, 2, 3, 4]
+        assert send.await_args.args[1] == queue.HELP
+        assert len(room['outbox']) == 1
+        await service.tick()
+        assert send.await_count == 4
+
+    asyncio.run(scenario())
+
+
 def test_atomic_save_failure_rolls_back_members_timer_and_outbox(setup_queue, monkeypatch):
     service, _, send, act = setup_queue
     asyncio.run(act())
@@ -370,12 +433,14 @@ def test_other_group_error_cannot_restore_inflight_dissolution_notice(setup_queu
 
 def test_without_proactive_permission_keeps_notice_until_new_passive_reply(setup_queue):
     service, clock, send, act = setup_queue
+    log = service.log = Mock()
     async def scenario():
         await act()
         service.proactive = False
         clock[0] = 600
         await service.tick()
         assert service.room(SCOPE)['outbox'] and send.await_count == 1
+        log.exception.assert_not_called()
         await act('等车帮助')
         assert not service.room(SCOPE)['outbox'] and texts(send, '自动解散')
     asyncio.run(scenario())

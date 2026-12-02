@@ -56,6 +56,14 @@ class QueueSendError(RuntimeError):
         super().__init__('QQ 官方消息发送未确认' + (f'，错误码 {self.code}' if self.code is not None else ''))
 
 
+class PassiveReplyUnavailable(RuntimeError):
+    """The room has no usable passive reply for this notification."""
+
+
+class ProactivePermissionDenied(RuntimeError):
+    """QQ explicitly rejected a request sent without a passive reply ID."""
+
+
 class CallAllClosed(ValueError):
     """An official send reached the end of the open hours during its checks."""
 
@@ -244,7 +252,8 @@ class WaitingQueues:
                     if (not isinstance(notice, dict) or not isinstance(notice.get('id'), str)
                             or not isinstance(notice.get('text'), str) or not isinstance(notice.get('users'), list)
                             or not isinstance(notice.get('retry_at'), (int, float))
-                            or not math.isfinite(notice['retry_at'])):
+                            or not math.isfinite(notice['retry_at'])
+                            or type(notice.get('awaiting_passive_reply', False)) is not bool):
                         raise ValueError('等车待发提醒格式错误')
                     if ('names' in notice and (not isinstance(notice['names'], dict)
                             or any(not isinstance(name, str) for name in notice['names'].values()))):
@@ -408,12 +417,14 @@ class WaitingQueues:
             raise ValueError('你还没有加入队伍喵。')
         return found[0]
 
-    async def emit(self, scope, room, text, buttons=None, *, plain=False, call_all=False):
-        now = self.clock()
+    def can_reply(self, room):
+        return bool(room.get('reply_id') and self.clock() - room['reply_at'] < 290 and room['reply_seq'] < 4)
+
+    async def emit(self, scope, room, text, buttons=None, *, plain=False, call_all=False, passive_only=False):
         reply = {}
-        passive = room.get('reply_id') and now - room['reply_at'] < 290 and room['reply_seq'] < 4
-        if not passive and not self.proactive:
-            raise RuntimeError('当前没有可用的被动回复额度，请开通群主动消息权限')
+        passive = self.can_reply(room)
+        if not passive and (passive_only or not self.proactive):
+            raise PassiveReplyUnavailable('当前没有可用的被动回复额度，请开通群主动消息权限')
         with self.edit():
             if passive:
                 room['reply_seq'] += 1
@@ -422,21 +433,39 @@ class WaitingQueues:
         options = {'plain': True} if plain else {}
         if call_all:
             options['call_all'] = True
-        result = await self.send(scope, text, buttons, reply, **options)
-        return require_receipt(result)
+        try:
+            result = await self.send(scope, text, buttons, reply, **options)
+            return require_receipt(result)
+        except Exception as error:
+            # botpy 的 ServerError 可能只保留接口返回的文字。
+            message = str(getattr(error, 'platform_message', '') or error)
+            if not passive and (str(getattr(error, 'code', '')) == '40034105'
+                                or re.search(r'主动消息失败\s*[,，]\s*无权限', message)):
+                raise ProactivePermissionDenied('QQ 官方拒绝群主动消息') from error
+            raise
 
-    async def flush(self, scope, room, force=False):
+    async def flush(self, scope, room, force=False, *, reserve_reply=False):
         for notice in list(room['outbox']):
             if any(n['id'] == notice.get('after') for n in room['outbox']):
                 continue
             if not force and notice['retry_at'] > self.clock():
                 continue
+            if reserve_reply and self.can_reply(room) and room['reply_seq'] == 3:
+                break
             plain = notice.get('format') == 'text'
             # 原生标签由 QQ 显示本群名称；不能再拼接缓存昵称或“填入指令”标签。
             labels = ' '.join(mention(uid) for uid in dict.fromkeys(notice['users']))
             text = (labels + '\n' if labels else '') + notice['text']
             try:
-                await self.emit(scope, room, text, plain=plain)
+                await self.emit(scope, room, text, plain=plain,
+                                passive_only=notice.get('awaiting_passive_reply', False))
+            except PassiveReplyUnavailable:
+                continue
+            except ProactivePermissionDenied:
+                with self.edit():
+                    notice['awaiting_passive_reply'] = True
+                if self.log:
+                    self.log.warning('QQ 官方等车通知 %s 主动发送无权限，等待本群下次被动回复', notice['id'])
             except Exception:
                 with self.edit():
                     for live in room['outbox']:
@@ -495,7 +524,7 @@ class WaitingQueues:
                         if uid in car['members']:
                             car['members'][uid]['name'] = name
             self.expire(room, self.clock())
-            await self.flush(scope, room, force=True)
+            await self.flush(scope, room, force=True, reserve_reply=True)
             try:
                 args = [arg.value for arg in parse_command_args(raw)]
                 if action == '等车帮助':
@@ -607,7 +636,7 @@ class WaitingQueues:
                     else:
                         raise ValueError('请用 /等车帮助 查看指令喵。')
                 room = self.room(scope)
-                await self.flush(scope, room)
+                await self.flush(scope, room, reserve_reply=True)
                 await self.panel(scope, room)
             except ValueError as exc:
                 await self.emit(scope, self.room(scope), str(exc))
