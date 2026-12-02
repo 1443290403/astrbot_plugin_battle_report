@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.40.9-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.40.10-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -90,6 +90,7 @@
 - 发车时先发带真实 @ 的集合通知，再单独发送**纯数字普通文本群号**，不使用会填入输入框并 @bot 的指令链接。数字的下划线和号码操作弹层由 QQ 客户端自行识别，尚未进行真实 QQ 客户端验证。通知每个收件人只保留一个原生 @，删除额外的昵称填入链接。点击原生标签后的行为由 QQ 客户端处理，不保证自动填入消息框。
 - 保留 `/等车`、`/蹲车`、`/我也要等车`、`/人齐了发车`、`/友谊等车帮助` 等旧入口。身份关联仍按 AppID 验证原 QQ，不改变角色/参赛 ID 归属；账号管理和其他功能继续在 SnowLuma 使用。
 - 队列存档自动从 JSON v1 升至 v2，保留成员、token、关联和待发提醒。旧截止保持原时间，最长剩余 10 分钟。提醒先保存再发送。QQ 拒绝群主动消息时，这条提醒等待本群有被动回复额度后补发。网络异常等其他发送失败仍在 4 分钟后或下次等车交互时重试。
+- 自动解散提醒从车次原定截止时间起保留 10 分钟，超时后结束补发。升级时会清理旧存档里没有有效期的待发自动解散提醒。
 
 - 呼叫全体的按钮和手动指令共用开放时段。默认每天北京时间 **08:00 起开放，次日 00:00 停止**。非开放时段的新面板隐藏按钮，点击旧按钮或发送指令会提示开放时间。可在插件配置调整起止整点，支持跨午夜。
 
@@ -514,7 +515,7 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.40.9 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.40.9.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.40.10 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.40.10.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
@@ -562,6 +563,10 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.40.10
+
+- 自动解散提醒设为车次截止后 10 分钟过期，停止重试过时提醒。清理旧存档里无法判断时效的自动解散提醒。
 
 ### v1.40.9
 

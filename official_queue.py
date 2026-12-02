@@ -21,6 +21,7 @@ except ImportError:
 
 REFRESH = 240
 GATHER_TIMEOUT = READY_TIMEOUT = 600
+AUTO_DISBAND_NOTICE_TTL = 600
 CALL_ALL_COOLDOWN = 1800
 CALL_ALL_CALLBACK = 'battle_report:queue:call_all:v1'
 CALL_ALL_DEFAULT_HOURS = (8, 24)
@@ -31,6 +32,7 @@ COMMANDS = ('友谊等车帮助', '友谊等车', '进队等车', '发送群号'
 _LEGACY_GROUP_NUMBER_RE = re.compile(
     r'^(?P<heading>[0-9]+号车发车啦！)群号：<qqbot-cmd-input text="(?P<number>[1-9][0-9]{4,11})" '
     r'show="(?P=number)" reference="false" />\n')
+_LEGACY_AUTO_DISBAND_RE = re.compile(r'[0-9]+号车(?:未凑满3人|满员后长时间未发车)，已自动解散喵。')
 HELP = ('友谊等车流程喵～\n/友谊等车：开车或查看所有队伍\n/再开一车：新增队伍\n'
         '/进队等车 [车号]：加入\n/离队：退出当前队伍\n'
         '/发送群号 群号：通知同车成员并结束该车\n/解散：解散当前队伍\n'
@@ -258,6 +260,9 @@ class WaitingQueues:
                     if ('names' in notice and (not isinstance(notice['names'], dict)
                             or any(not isinstance(name, str) for name in notice['names'].values()))):
                         raise ValueError('等车通知昵称格式错误')
+                    if ('expires_at' in notice and (type(notice['expires_at']) not in (int, float)
+                                                   or not math.isfinite(notice['expires_at']))):
+                        raise ValueError('等车通知有效期格式错误')
                     if (notice.get('format', 'markdown') not in ('markdown', 'text')
                             or ('after' in notice and (not isinstance(notice['after'], str)
                                                        or notice['after'] == notice['id']))):
@@ -345,7 +350,7 @@ class WaitingQueues:
         return self.state['rooms'][self.key(scope)]
 
     @staticmethod
-    def notify(room, text, users, *, plain=False, after=None):
+    def notify(room, text, users, *, plain=False, after=None, expires_at=None):
         notice = {'id': uuid4().hex, 'text': text,
                   'users': list(users), 'retry_at': 0,
                   'format': 'text' if plain else 'markdown',
@@ -353,6 +358,8 @@ class WaitingQueues:
                             for uid, member in users.items()} if isinstance(users, dict) else {}}
         if after is not None:
             notice['after'] = after
+        if expires_at is not None:
+            notice['expires_at'] = expires_at
         room['outbox'].append(notice)
         return notice['id']
 
@@ -369,8 +376,11 @@ class WaitingQueues:
                         self.forget_late_departure(room, uid)
                     late[car['id']] = dict(id=car['id'],number=car['number'],
                                            members=copy.deepcopy(car['members']),eligible=list(car['members']))
-                why = '满员后长时间未发车' if car['ready'] else '未凑满3人'
-                self.notify(room, f'{car["number"]}号车{why}，已自动解散喵。', car['members'])
+                expires_at = car['deadline'] + AUTO_DISBAND_NOTICE_TTL
+                if now < expires_at:
+                    why = '满员后长时间未发车' if car['ready'] else '未凑满3人'
+                    self.notify(room, f'{car["number"]}号车{why}，已自动解散喵。', car['members'],
+                                expires_at=expires_at)
 
     @staticmethod
     def forget_late_departure(room, uid):
@@ -446,9 +456,17 @@ class WaitingQueues:
 
     async def flush(self, scope, room, force=False, *, reserve_reply=False):
         for notice in list(room['outbox']):
+            now = self.clock()
+            expires_at = notice.get('expires_at')
+            # 旧存档的 retry_at 只表示下次重试时间，无法确定解散提醒的年龄。
+            legacy_auto_disband = expires_at is None and _LEGACY_AUTO_DISBAND_RE.fullmatch(notice['text']) is not None
+            if legacy_auto_disband or (expires_at is not None and now >= expires_at):
+                with self.edit():
+                    room['outbox'].remove(notice)
+                continue
             if any(n['id'] == notice.get('after') for n in room['outbox']):
                 continue
-            if not force and notice['retry_at'] > self.clock():
+            if not force and notice['retry_at'] > now:
                 continue
             if reserve_reply and self.can_reply(room) and room['reply_seq'] == 3:
                 break

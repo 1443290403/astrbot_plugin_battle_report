@@ -367,6 +367,83 @@ def test_proactive_permission_denial_waits_for_passive_reply_across_restart(setu
     asyncio.run(scenario())
 
 
+def test_auto_disband_is_dropped_at_expiry_even_when_a_new_reply_can_send_it(setup_queue):
+    service, clock, send, act = setup_queue
+
+    async def scenario():
+        await act()
+        deadline = service.room(SCOPE)['cars'][0]['deadline']
+        send.side_effect = OSError('network unavailable')
+        clock[0] = deadline + 15
+        await service.tick()
+        notice, = service.room(SCOPE)['outbox']
+        expires_at = deadline + queue.AUTO_DISBAND_NOTICE_TTL
+        assert notice['expires_at'] == expires_at
+        restored = queue.WaitingQueues(service.path, send, service.profile, service.bind,
+                                      clock=lambda: clock[0])
+        clock[0] = expires_at - 1
+        await restored.tick()
+        assert restored.room(SCOPE)['outbox'][0]['retry_at'] > expires_at
+        send.side_effect = None
+        send.reset_mock()
+        clock[0] = expires_at
+        await restored.execute(SCOPE, '等车帮助', '', 'u1', '群名片', 'new-reply')
+        assert not restored.room(SCOPE)['outbox']
+        assert texts(send, '自动解散') == []
+        saved_room = json.loads(service.path.read_text())['rooms'][service.key(SCOPE)]
+        assert not saved_room['outbox']
+
+    asyncio.run(scenario())
+
+
+def test_late_tick_cleans_old_car_without_announcing_its_auto_disband(setup_queue):
+    service, clock, send, act = setup_queue
+
+    async def scenario():
+        await act()
+        await act('我也要等车', uid='u2')
+        await act('我也要等车', uid='u3')
+        clock[0] = 3 * 3600
+        await service.tick()
+        room = service.room(SCOPE)
+        assert not room['cars'] and not room['outbox']
+        assert not texts(send, '自动解散')
+        await act('人齐了发车', '123456789')
+        assert texts(send, '发车啦') and texts(send, '123456789')
+
+    asyncio.run(scenario())
+
+
+def test_upgrade_discards_undated_auto_disband_notices_only(setup_queue):
+    service, clock, send, act = setup_queue
+
+    async def scenario():
+        await act()
+        room = service.room(SCOPE)
+        with service.edit():
+            room['cars'].clear()
+            service.notify(room, '1号车未凑满3人，已自动解散喵。', ['u1'])
+            service.notify(room, '2号车满员后长时间未发车，已自动解散喵。', ['u2'])
+            room['outbox'][-1]['awaiting_passive_reply'] = True
+            departure = service.notify(room, '3号车发车啦！', ['u3'])
+            service.notify(room, '123456789', [], plain=True, after=departure)
+            service.notify(room, '4号车已解散喵。', ['u4'])
+        clock[0] = 3 * 3600
+        restored = queue.WaitingQueues(service.path, send, service.profile, service.bind,
+                                      clock=lambda: clock[0])
+        send.reset_mock()
+        await restored.execute(SCOPE, '等车帮助', '', 'u1', '群名片', 'new-reply')
+        assert not restored.room(SCOPE)['outbox']
+        messages = texts(send)
+        assert len(messages) == 4
+        assert messages[0].endswith('3号车发车啦！')
+        assert messages[1] == '123456789'
+        assert messages[2].endswith('4号车已解散喵。')
+        assert messages[3] == queue.HELP
+
+    asyncio.run(scenario())
+
+
 def test_draining_deferred_notices_reserves_a_passive_reply_for_the_command(setup_queue):
     service, _, send, act = setup_queue
 
