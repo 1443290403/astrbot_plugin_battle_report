@@ -227,7 +227,7 @@ def test_trend_labels_each_point_with_actual_percentage(tmp_path, monkeypatch):
     assert [text for _, text in labels] == ["55%", "59.4%", "100%"]
     ticks = chart._win_rate_ticks([p["win_rate"] for p in points])
     for ((x, y), _), point in zip(labels, points):
-        point_y = 50 + 375 * (1 - (point["win_rate"] - ticks[0]) / (ticks[-1] - ticks[0]))
+        point_y = 50 + 360 * (1 - (point["win_rate"] - ticks[0]) / (ticks[-1] - ticks[0]))
         assert y < point_y
 
 
@@ -381,7 +381,7 @@ def test_dragon_border_frames_all_chart_outputs_without_covering_content(tmp_pat
             for side in ((0, 0, width, 16), (0, height - 16, width, height),
                          (0, 32, 16, height - 32), (width - 16, 32, width, height - 32)):
                 assert difference.crop(side).getbbox() is not None
-            assert difference.crop((16, 32, width - 16, height - 32)).getbbox() is None
+            assert difference.crop((34, 34, width - 34, height - 34)).getbbox() is None
 
 
 @pytest.mark.parametrize("max_rows", [1, None])
@@ -395,16 +395,16 @@ def test_team_summary_stacks_without_widening_or_changing_ranking_rows(tmp_path,
         offset = stacked.height - base.height
         rank_color = ImageColor.getrgb(chart._HEADER_BG)
         team_color = ImageColor.getrgb(chart._TEAM_BG)
-        rank_top = next(y for y in range(base.height) if base.getpixel((32, y)) == rank_color)
+        rank_top = next(y for y in range(base.height) if base.getpixel((40, y)) == rank_color)
         # 队员表及省略行仅向下平移，两张表在有效宽度上对齐。
         assert ImageChops.difference(
-            base.crop((16, rank_top, base.width - 16, base.height - 32)),
-            stacked.crop((16, rank_top + offset, stacked.width - 16, stacked.height - 32)),
+            base.crop((34, rank_top, base.width - 34, base.height - 34)),
+            stacked.crop((34, rank_top + offset, stacked.width - 34, stacked.height - 34)),
         ).getbbox() is None
-        team_header_y = next(y for y in range(rank_top + offset) if stacked.getpixel((32, y)) == team_color)
+        team_header_y = next(y for y in range(rank_top + offset) if stacked.getpixel((40, y)) == team_color)
         seam = rank_top + offset - 1
         assert team_header_y == rank_top - 1
-        for x in (32, stacked.width - 32):
+        for x in (40, stacked.width - 40):
             assert all(stacked.getpixel((x, y)) == team_color for y in range(team_header_y, seam))
             assert stacked.getpixel((x, seam)) == ImageColor.getrgb(chart._BORDER)
 

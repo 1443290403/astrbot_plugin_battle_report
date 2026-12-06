@@ -31,47 +31,55 @@ _FONT_CANDIDATES_BOLD = [
 _font_cache: dict[tuple, object] = {}
 _warned = False
 _DRAGON_ENGRAVING = Path(__file__).with_name("assets") / "dragon_engraving.png"
+_VICTORIAN_CORNER = _DRAGON_ENGRAVING.with_name("victorian_corner.png")
+_LETTER_PAPER = "#faf7f0"
 
 
 def _draw_dragon_border(image) -> None:
-    """沿纸边绘制细线与刻纹，四角的龙纹朝内。"""
+    """绘制带卷叶角花和青眼白龙徽饰的维多利亚信笺边框。"""
     from PIL import Image, ImageDraw, ImageOps
 
     width, height = image.size
     if width < 160 or height < 90:
         return
     try:
-        with Image.open(_DRAGON_ENGRAVING) as asset:
+        with Image.open(_VICTORIAN_CORNER) as ornament, Image.open(_DRAGON_ENGRAVING) as asset:
+            corner = ornament.convert("RGBA")
             engraving = asset.convert("RGBA")
     except OSError:
         return
 
-    with engraving:
-        engraving.thumbnail((min(72, width // 5), 24), Image.Resampling.LANCZOS)
-        engraving.putalpha(engraving.getchannel("A").point(lambda alpha: round(alpha * 0.82)))
+    with corner, engraving:
+        corner_size = min(115, width // 6, height // 4)
+        corner.thumbnail((corner_size, corner_size), Image.Resampling.LANCZOS)
+        crest_half_width = min(52, width // 8)
+        engraving.thumbnail((crest_half_width * 2 - 14, 20), Image.Resampling.LANCZOS)
         draw = ImageDraw.Draw(image)
-        outline, trim = "#a7bbc9", "#c0ced9"
-        draw.rounded_rectangle((5, 5, width - 6, height - 6), radius=9, outline=outline)
+        ink, hairline = "#60758c", "#a0aebd"
+        draw.rectangle((6, 6, width - 7, height - 7), outline=ink)
 
-        def rail(start, end, inset, *, vertical=False):
-            def point(position, offset=0):
-                return (inset + offset, position) if vertical else (position, inset + offset)
+        left, top = 10, 9
+        corner_w, corner_h = corner.size
+        right, bottom = width - left - corner_w, height - top - corner_h
+        rail_x, rail_y = left + corner_w - 2, top + corner_h - 2
+        for y in (15, height - 16):
+            draw.line((rail_x, y, width - rail_x - 1, y), fill=hairline)
+        for x in (15, width - 16):
+            draw.line((x, rail_y, x, height - rail_y - 1), fill=hairline)
 
-            draw.line((point(start), point(end)), fill=trim)
-            for position in range(start + 18, end - 10, 36):
-                draw.line((point(position - 5), point(position, -3), point(position + 5),
-                           point(position, 3), point(position - 5)), fill=outline)
+        image.paste(corner, (left, top), corner)
+        with ImageOps.mirror(corner) as reflected, ImageOps.flip(corner) as inverted:
+            image.paste(reflected, (right, top), reflected)
+            image.paste(inverted, (left, bottom), inverted)
+            with ImageOps.mirror(inverted) as opposite:
+                image.paste(opposite, (right, bottom), opposite)
 
-        corner_end = 18 + engraving.width
-        rail(corner_end, width - corner_end - 1, 11)
-        rail(corner_end, width - corner_end - 1, height - 12)
-        rail(22, height - 23, 11, vertical=True)
-        rail(22, height - 23, width - 12, vertical=True)
-
-        with ImageOps.mirror(engraving) as reflected:
-            for y in (7, height - 7 - engraving.height):
-                image.paste(engraving, (14, y), engraving)
-                image.paste(reflected, (width - 14 - reflected.width, y), reflected)
+        # 椭圆徽框嵌入底边线，青眼白龙沿徽框的横轴排列。
+        center = width // 2
+        crest_left, crest_right = center - crest_half_width, center + crest_half_width
+        draw.ellipse((crest_left, height - 31, crest_right, height - 3), fill=_LETTER_PAPER, outline=ink)
+        draw.ellipse((crest_left + 4, height - 28, crest_right - 4, height - 6), outline=hairline)
+        image.paste(engraving, (center - engraving.width // 2, height - 17 - engraving.height // 2), engraving)
 
 
 def _load_font(size: int, bold: bool = False):
@@ -159,7 +167,7 @@ def _trend_image(
     if not points:
         raise ValueError("无可绘制的数据点")
 
-    img = Image.new("RGB", (width, height), "white")
+    img = Image.new("RGB", (width, height), _LETTER_PAPER if framed else "white")
     if framed:
         _draw_dragon_border(img)
     draw = ImageDraw.Draw(img)
@@ -168,7 +176,8 @@ def _trend_image(
     font_small = _load_font(round(12 * scale))
 
     margin_left, margin_right = round(80 * scale), round(90 * scale)
-    margin_top, margin_bottom = round(50 * scale), round(55 * scale)
+    margin_top = round(50 * scale)
+    margin_bottom = round((70 if framed else 55) * scale)
     plot_w = width - margin_left - margin_right
     plot_h = height - margin_top - margin_bottom
 
@@ -264,13 +273,15 @@ def _trend_image(
             draw.text(label_pos, end, font=font_small, fill="black", anchor="ma")
 
     # 图例放在绘图区外，标明缩放范围，避免遮住放大后的曲线。
-    legend_y = height - (22 if framed else 14)
-    legend_left = margin_left + (12 if framed else 0)
+    legend_y = height - (25 if framed else 14)
+    corner_inset = min(132, width // 5) if framed else 0
+    legend_left = max(margin_left, corner_inset)
+    legend_right = width - max(margin_right, corner_inset)
     draw.text((legend_left, legend_y), f"胜率轴：{y_min}%–{y_max}%",
               font=font_small, fill="gray", anchor="lm")
-    draw.text((width - margin_right - 100, legend_y), "■ 累计胜率",
+    draw.text((legend_right - 100, legend_y), "■ 累计胜率",
               font=font_small, fill="#2f6fed", anchor="rm")
-    draw.text((width - margin_right, legend_y), "-- 累计场次",
+    draw.text((legend_right, legend_y), "-- 累计场次",
               font=font_small, fill="#999999", anchor="rm")
 
     return img
@@ -311,7 +322,7 @@ def make_record_images(title: str, home_team: str, period: str,
     """战绩与趋势同图，多 ID 时综合战绩与各 ID 横向对照，始终输出一张图。"""
     from PIL import Image, ImageDraw
 
-    width, pad, gap = 900, 32, 16
+    width, pad, gap = 900, 36, 16
     content_w = width - pad * 2
     title_font, body_font = _load_font(40, True), _load_font(24)
     small_font, value_font = _load_font(22), _load_font(40, True)
@@ -409,7 +420,7 @@ def make_record_images(title: str, home_team: str, period: str,
     metrics_h = (sum(head_h + len(metrics) * 58 + 24 for _, _, head_h in table_groups)
                  if details else ((len(metrics) + 1) // 2) * 108)
     height = header_h + metrics_h + chart_h + 76
-    img = Image.new("RGB", (width, height), "#f3f6fc")
+    img = Image.new("RGB", (width, height), _LETTER_PAPER)
     _draw_dragon_border(img)
     draw = ImageDraw.Draw(img)
     y = draw_header(draw, lines)
@@ -428,7 +439,6 @@ def make_record_images(title: str, home_team: str, period: str,
     img.close()
     return [out_path.resolve()]
 
-_RANK_CANVAS = "#f1f5f3"
 _RANK_INK = "#182d2c"
 _RANK_MUTED = "#516665"
 _RANK_ACCENT = "#126357"
@@ -495,8 +505,8 @@ def make_ranking_image(
             for c, (label, font) in enumerate(zip(header, fonts))
         ]
 
-    margin = 24
-    paper_margin_y = 32
+    margin = 34
+    paper_margin_y = 39
     title_h = 68
     head_h = 40
     row_h = 44
@@ -519,7 +529,7 @@ def make_ranking_image(
     img_w = 2 * margin + table_w
     img_h = 2 * paper_margin_y + title_h + team_h + rank_h + footer_h
 
-    img = Image.new("RGB", (img_w, img_h), _RANK_CANVAS)
+    img = Image.new("RGB", (img_w, img_h), _LETTER_PAPER)
     _draw_dragon_border(img)
     draw = ImageDraw.Draw(img)
     draw.rounded_rectangle((margin, paper_margin_y, right, img_h - paper_margin_y), radius=14,

@@ -1,6 +1,6 @@
 # 战队对战战报插件 —— 需求文档（REQUIREMENTS.md）
 
-> 对应版本：`1.40.17`｜数据库 `SCHEMA_VERSION = 22`｜图表信纸式龙纹边框：2026-12-07
+> 对应版本：`1.40.18`｜数据库 `SCHEMA_VERSION = 22`｜维多利亚图表边框：2026-12-07
 > 代码基准：本目录（`battle-report/`）当前工作区
 
 ---
@@ -409,7 +409,7 @@ main.py                    命令入口 / 权限 / 平台消息收发 / 编排
 | 合并转发 | `_send_responses`（≥2 条时封装 Node） | 提交结果、导出 |
 | 文件 | `File` 组件 + `data_dir/exports/` | `/导出 csv/json`、`/导出群成员` |
 
-**图表龙纹边框（v1.40.17）**。排行图、战绩卡和独立趋势图共用 `_draw_dragon_border`。边框绘制在画布四周的留白中，`assets/dragon_engraving.png` 缩放并镜像为四角朝内的雕纹，细线和菱形刻纹贯穿四边。战绩卡内嵌趋势沿用卡片外框。资源缺失时仍生成对应图表。
+**维多利亚图表边框（v1.40.18）**。排行图、战绩卡和独立趋势图共用 `_draw_dragon_border`。双线框和 `assets/victorian_corner.png` 的镜像卷叶角花绘制在四周留白中，`assets/dragon_engraving.png` 缩放后嵌入底边中央的椭圆徽框。独立趋势图为双行日期和图例留出边框空间，战绩卡内嵌趋势沿用卡片外框。资源缺失时仍生成对应图表。
 
 **战绩图片（v1.21.2）：** F-06/F-09 默认生成 900px 宽的单张战绩卡；单 ID/战队使用两列指标，多 ID 将综合战绩与各 ID 按相同指标行并排展示，`stats.build_record_metrics` 同时提供图与文字回退的值，复用 `_points` / `total_points`，胜率排除平局。`chart.make_record_images` 由 `asyncio.to_thread` 渲染，综合与 ID 明细在同张图内对照，下方包含同范围趋势；每组三个 ID 横向排列，更多 ID 在图内纵向续排，长名按实际字宽换行并保留空格。顶部只列前 4 个 ID 概要，完整明细仍全部保留。`make_record_images` 保持列表返回接口，但仅返回一张图片路径。
 
