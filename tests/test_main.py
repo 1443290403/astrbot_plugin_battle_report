@@ -1762,6 +1762,30 @@ def test_plain_single_report_uses_normal_submission_and_receipt(auto_report_setu
     ev.bot.call_action.assert_not_awaited()
 
 
+@pytest.mark.parametrize('automatic', [True, False])
+def test_report_with_missing_score_colon_is_rejected_before_write(auto_report_setup, automatic):
+    obj, make_event = auto_report_setup
+    obj.db.get_group_home.return_value = 'ATS'
+    obj.config['min_duels'] = 3
+    malformed = (
+        '战队: FH VS ATS\n时间: 2026.12.04\n规则: 2/3【KOF】\n地点: 478966794\n'
+        '------第一轮------\n玄龙门主  2:0  时雨\n小香穗  02  爱丽丝\n水墨  0:2  阿七\n'
+        '------第二轮------\n玄龙门主  1:2  阿七'
+    )
+    handler = obj.auto_submit_report if automatic else obj.submit_report
+    prefix = '' if automatic else '/发送\n'
+
+    response, = asyncio.run(collect(handler(make_event(prefix + malformed))))
+    assert '第 7 行：比分缺少冒号，请将 02 改为 0:2' in response
+    assert response.endswith('📄 战报原文：\n' + malformed)
+    obj.db.insert_report.assert_not_awaited()
+
+    corrected = malformed.replace('  02  ', '  0:2  ')
+    response, = asyncio.run(collect(handler(make_event(prefix + corrected))))
+    assert 'ID 123' in response
+    assert len(obj.db.insert_report.await_args.args[0].duels) == 4
+
+
 def test_single_report_timing_correlates_database_and_framework_reply(auto_report_setup, caplog):
     obj, make_event = auto_report_setup
     obj.config['debug_mode'] = True
@@ -3921,7 +3945,7 @@ def test_onebot_waiting_help_direct_handler_is_also_silent(plugin_module, tmp_pa
 
 
 @pytest.mark.parametrize('platform_name', ['qq_official', 'qq_official_webhook'])
-@pytest.mark.parametrize('command', ['/友谊等车', '/等车'])
+@pytest.mark.parametrize('command', ['/友谊等车', '/等车', '/进队等车'])
 def test_official_waiting_posts_real_sdk_markdown_and_keyboard_payload(official_waiting, platform_name, command):
     obj, ev, api, _ = official_waiting
     ev.get_platform_name = lambda: platform_name
@@ -3931,7 +3955,7 @@ def test_official_waiting_posts_real_sdk_markdown_and_keyboard_payload(official_
     params = api.post_group_message.await_args.kwargs
     assert params['group_openid'] == 'group-openid' and params['msg_type'] == 2
     assert params['msg_id'] == 'incoming-1' and params['msg_seq'] == 1
-    assert '1号车' in params['markdown']['content']
+    assert '已创建并加入1号车' in params['markdown']['content']
     assert '当月胜率' not in params['markdown']['content']
     assert '![头像 #32px #32px](https://q.qlogo.cn/qqapp/app-A/member-openid/100)' in params['markdown']['content']
     assert '广播间隔：4分钟' in params['markdown']['content']

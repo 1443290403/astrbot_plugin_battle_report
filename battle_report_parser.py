@@ -121,6 +121,8 @@ _OWNER_RE = re.compile(r"[\s　]*[\(（][\s　]*馆主[\s　]*[\)）]$")
 # 踢馆点数直接算错。见 parse_raid_report / parse_battle_report 的报错分支。
 _DOT_SCORE_RE = re.compile(r"\d+\s*[.。]\s*\d+")
 _DOT_SCORE_HINT = "比分不能用小数点，请改为冒号格式，如 2:1"
+# 行已经去掉首尾空白，两侧留有空格的两位数字是选手间缺少冒号的比分。
+_COMPACT_DUEL_SCORE_RE = re.compile(r"(?<=\s)(\d)(\d)(?=\s)")
 # 命令末尾的 时间=X月 参数（旧写法）：时间=7月 / 时间：七月 / 时间 = 7 / 时间＝12月 等
 _MONTH_RE = re.compile(r"[\s　]*时间\s*[:：=＝]\s*([一二三四五六七八九十百\d]+)\s*月?[\s　]*$")
 # 命令末尾直接写月份（新写法，去掉 时间= 前缀）：七月 / 7月 / 十二月 等
@@ -361,6 +363,24 @@ def _normalize_date(raw: str) -> str:
     return datetime(y, m, d).date().isoformat()
 
 
+def _report_lines(text: str) -> list[tuple[int, str]]:
+    lines = []
+    for lineno, raw in enumerate(text.splitlines(), start=1):
+        line = raw.replace("　", " ").strip()
+        if line:
+            lines.append((lineno, line))
+    return lines
+
+
+def _collect_unparsed_duel(line: str, lineno: int, errors: list[str], warnings: list[str]) -> None:
+    if _DOT_SCORE_RE.search(line):
+        errors.append(f"第 {lineno} 行：{_DOT_SCORE_HINT}：{line}")
+    elif score := _COMPACT_DUEL_SCORE_RE.search(line):
+        errors.append(f"第 {lineno} 行：比分缺少冒号，请将 {score[0]} 改为 {score[1]}:{score[2]}。原行「{line}」")
+    else:
+        warnings.append(f"第 {lineno} 行：未识别为对局，已忽略：{line}")
+
+
 def parse_battle_report(text: str) -> ParseResult:
     """解析战报文本。
 
@@ -371,12 +391,7 @@ def parse_battle_report(text: str) -> ParseResult:
     errors: list[str] = []
     warnings: list[str] = []
 
-    # 行切分与清洗：去 \r、全角空格转半角、忽略空行
-    lines: list[str] = []
-    for raw in text.splitlines():
-        line = raw.rstrip().replace("　", " ").strip()
-        if line:
-            lines.append(line)
+    lines = _report_lines(text)
     if not lines:
         return ParseResult(None, ["战报内容为空。"], [])
 
@@ -384,7 +399,7 @@ def parse_battle_report(text: str) -> ParseResult:
     duel_count = 0
     in_round = False
 
-    for lineno, line in enumerate(lines, start=1):
+    for lineno, line in lines:
         # 轮次分隔
         m = ROUND_RE.match(line)
         if m:
@@ -432,12 +447,7 @@ def parse_battle_report(text: str) -> ParseResult:
 
         hits = list(SCORE_RE.finditer(line))
         if not hits:
-            # 小数点比分（2.1）是格式错误，不是「无关行」——静默丢这一行会少算一名
-            # 对阵选手，胜负与点数直接错。其余无法识别的行仍是警告。
-            if _DOT_SCORE_RE.search(line):
-                errors.append(f"第 {lineno} 行：{_DOT_SCORE_HINT}：{line}")
-            else:
-                warnings.append(f"第 {lineno} 行：未识别为对局，已忽略：{line}")
+            _collect_unparsed_duel(line, lineno, errors, warnings)
             continue
         if len(hits) > 1:
             errors.append(f"第 {lineno} 行：一行出现多个比分，无法解析：{line}")
@@ -538,18 +548,14 @@ def parse_raid_report(text: str) -> ParseResult:
     errors: list[str] = []
     warnings: list[str] = []
 
-    lines: list[str] = []
-    for raw in text.splitlines():
-        line = raw.rstrip().replace("　", " ").strip()
-        if line:
-            lines.append(line)
+    lines = _report_lines(text)
     if not lines:
         return ParseResult(None, ["战报内容为空。"], [])
 
     duel_lines = 0
     seen_time = False
 
-    for lineno, line in enumerate(lines, start=1):
+    for lineno, line in lines:
         # 首行：A踢馆B
         m = RAID_RE.match(line)
         if m and not report.team_a:
@@ -583,10 +589,7 @@ def parse_raid_report(text: str) -> ParseResult:
         # --- 对局行：踢馆者 比分 防守者 ---
         hits = list(SCORE_RE.finditer(line))
         if not hits:
-            if _DOT_SCORE_RE.search(line):
-                errors.append(f"第 {lineno} 行：{_DOT_SCORE_HINT}：{line}")
-            else:
-                warnings.append(f"第 {lineno} 行：未识别为对局，已忽略：{line}")
+            _collect_unparsed_duel(line, lineno, errors, warnings)
             continue
         if len(hits) > 1:
             errors.append(f"第 {lineno} 行：一行出现多个比分，无法解析：{line}")

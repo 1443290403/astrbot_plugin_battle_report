@@ -35,7 +35,7 @@ def test_shared_keyboard_has_three_buttons_per_row_and_no_car_required_for_own_a
     rows = send.await_args.args[2]['content']['rows']
     assert [len(r['buttons']) for r in rows] == [3, 3, 1]
     buttons = [b for r in rows for b in r['buttons']]
-    assert [b['render_data']['label'] for b in buttons] == ['进队等车', '跑路了再见', '发送群号', '再开一车', '解散队伍', '等车帮助', '呼叫全体']
+    assert [b['render_data']['label'] for b in buttons] == ['进队等车', '离队', '发送群号', '再开一车', '解散队伍', '等车帮助', '呼叫全体']
     assert buttons[1]['action']['data'] == '/离队'
     assert buttons[2]['action']['data'] == '/发送群号 ' and buttons[2]['action']['enter'] is False
     assert buttons[4]['action']['data'] == '/解散'
@@ -135,6 +135,7 @@ def test_join_duplicate_events_do_not_notify_twice_and_leave_notifies_remaining_
         assert send.await_count == before
         await act('我也要等车', uid='u2')
         assert len(texts(send, '加入了1号车')) == 1
+        assert '你已在1号车' in texts(send)[-1]
         clock[0] = 200
         await act('跑路了再见', uid='u2')
         left = texts(send, '离开了1号车')[-1]
@@ -152,14 +153,33 @@ def test_single_membership_and_global_join_selects_available_car(setup_queue):
         await act('再开一车')
         first, second = service.room(SCOPE)['cars']
         assert not second['members']
+        assert '已创建2号空车。你仍在原来的车次' in texts(send)[-1]
         await act('我也要等车', second['id'])
         assert '另一队' in texts(send)[-1] and list(first['members']) == ['u1']
         for uid in ['u2', 'u3']:
             await act('我也要等车', uid=uid)
         await act('我也要等车', uid='u4')
         assert list(second['members']) == ['u4']
+        assert '已加入2号车，当前 1 人' in texts(send)[-1]
         await act('跑路了再见', uid='u4')
         assert service.room(SCOPE)['cars'] == [first]
+        assert '已退出2号车。该车已无人，已解散' in texts(send)[-1]
+    asyncio.run(scenario())
+
+
+def test_join_on_an_expired_panel_creates_and_joins_when_no_cars_remain(setup_queue):
+    service, clock, send, act = setup_queue
+
+    async def scenario():
+        await act()
+        old, = service.room(SCOPE)['cars']
+        clock[0] = old['deadline']
+        await act('我也要等车', old['id'], uid='u2')
+        new, = service.room(SCOPE)['cars']
+        assert new['number'] == 2 and new['deadline'] == clock[0] + queue.GATHER_TIMEOUT
+        assert list(new['members']) == ['u2'] and new['id'] != old['id']
+        assert '已创建并加入2号车' in texts(send)[-1]
+
     asyncio.run(scenario())
 
 

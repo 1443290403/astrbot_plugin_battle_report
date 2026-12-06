@@ -33,8 +33,9 @@ _LEGACY_GROUP_NUMBER_RE = re.compile(
     r'^(?P<heading>[0-9]+号车发车啦！)群号：<qqbot-cmd-input text="(?P<number>[1-9][0-9]{4,11})" '
     r'show="(?P=number)" reference="false" />\n')
 _LEGACY_AUTO_DISBAND_RE = re.compile(r'[0-9]+号车(?:未凑满3人|满员后长时间未发车)，已自动解散喵。')
-HELP = ('友谊等车流程喵～\n/友谊等车：开车或查看所有队伍\n/再开一车：新增队伍\n'
-        '/进队等车 [车号]：加入\n/离队：退出当前队伍\n'
+HELP = ('友谊等车流程喵～\n/友谊等车：查看车次，当前没有车次时创建并加入\n'
+        '/进队等车 [车号]：加入车次，当前没有车次时创建并加入\n'
+        '/再开一车：新增车次，已在队伍中时创建空车\n/离队：退出当前队伍\n'
         '/发送群号 群号：通知同车成员并结束该车\n/解散：解散当前队伍\n'
         '/呼叫全体：由SnowLuma @全体摇人友谊，默认北京时间08:00–24:00开放，成功后同群冷却30分钟\n'
         '入队后自动定位你的队伍，不用填写车号。\n'
@@ -169,7 +170,7 @@ def avatar(appid, uid):
 def keyboard(car=None, *, show_call_all=True):
     # 所有队伍共用操作，每行至多三个；呼叫全体与车次无关。
     actions = [('join', '进队等车', '/进队等车', True),
-               ('leave', '跑路了再见', '/离队', True),
+               ('leave', '离队', '/离队', True),
                ('go', '发送群号', '/发送群号 ', False),
                ('new', '再开一车', '/再开一车', True),
                ('dissolve', '解散队伍', '/解散', True),
@@ -422,9 +423,10 @@ class WaitingQueues:
                 found = [next((q for q in room['cars'] if len(q['members']) < 3), room['cars'][0])]
         if len(found) != 1:
             if target:
-                raise ValueError('这辆车已经结束了喵，请 /友谊等车 查看。' if not found
-                                 else '车次号有重复，请点面板选择队伍喵。')
-            raise ValueError('你还没有加入队伍喵。')
+                if not found:
+                    raise ValueError('找不到这辆车，编号可能有误或车次已经结束。请用 /友谊等车 查看当前车次。')
+                raise ValueError('车次号有重复，请用 /友谊等车 查看日期和车次。')
+            raise ValueError('你还没有加入队伍喵。可以用 /进队等车 加入或创建车次。')
         return found[0]
 
     def can_reply(self, room):
@@ -495,10 +497,12 @@ class WaitingQueues:
                 with self.edit():
                     room['outbox'] = [n for n in room['outbox'] if n['id'] != notice['id']]
 
-    async def panel(self, scope, room, car=None, *, call_all=False):
+    async def panel(self, scope, room, car=None, *, call_all=False, status=''):
         now = self.clock()
         sections = ['<qqbot-at-everyone />\n来打友谊喵！发送 /友谊等车 查看或创建队伍，一起接友谊～'] if call_all else []
         sections.append('**友谊等车**')
+        if status:
+            sections.append(status)
         for car in room['cars']:
             remaining = max(0, int(car['deadline'] - now))
             cleanup = f'{remaining // 60}分{remaining % 60:02}秒'
@@ -511,9 +515,9 @@ class WaitingQueues:
                 members.append(f'{avatar(scope[1], uid)} {input_text("@" + name + " ", name)} '
                                f'{waited // 60}:{waited % 60:02}')
             sections.append(title + f'\n> 自动清理：{cleanup} ｜ 广播间隔：4分钟\n\n'
-                            + '　'.join(members or ['暂无成员']))
+                            + '　'.join(members or ['暂无成员，点击车次旁的「进队等车」加入。']))
         if not room['cars']:
-            sections.append('当前没有队伍喵。')
+            sections.append('当前没有队伍喵。发送 /进队等车 可创建车次。')
         show_call_all = not call_all and now >= room.get('call_all_until', 0) and not self.call_all_closed(now)
         return await self.emit(scope, room, '\n\n'.join(sections), keyboard(show_call_all=show_call_all),
                                call_all=call_all)
@@ -592,9 +596,13 @@ class WaitingQueues:
                         room['bindings'][uid] = binding
                     await self.emit(scope, room, f'账号已关联「{safe(query)}」啦喵。')
                     return
+                status = ''
                 with self.edit():
-                    if action in ('等车', '蹲车', '再开一车'):
-                        if args:
+                    if action in ('等车', '蹲车', '再开一车', '我也要等车'):
+                        joining = action == '我也要等车'
+                        if joining and len(args) > 1:
+                            raise ValueError('用法喵：/进队等车 [车号]，一次只能选一辆车。')
+                        if not joining and args:
                             raise ValueError('用 /友谊等车 查看，或 /再开一车 新增队伍喵。')
                         if action == '再开一车' or not room['cars']:
                             own = any(uid in q['members'] for q in room['cars'])
@@ -608,28 +616,40 @@ class WaitingQueues:
                                 room['next_refresh'] = now + REFRESH
                             room['next_number'] += 1
                             room['cars'].append(car)
-                    elif action in ('我也要等车', '跑路了再见', '解散队伍'):
-                        if len(args) > 1:
-                            raise ValueError('只需指定一个车号喵。')
-                        car = self.select(room, args[0] if args else None, uid, joining=action == '我也要等车')
-                        if action == '我也要等车':
-                            if any(uid in q['members'] and q['id'] != car['id'] for q in room['cars']):
-                                raise ValueError('你已经在另一队了喵，请先离队。')
-                            if uid not in car['members']:
+                            if own:
+                                status = f'已创建{car["number"]}号空车。你仍在原来的车次，其他群友可以加入新车。'
+                            else:
+                                status = f'已创建并加入{car["number"]}号车。'
+                        elif joining:
+                            car = self.select(room, args[0] if args else None, uid, joining=True)
+                            if uid in car['members']:
+                                status = f'你已在{car["number"]}号车。'
+                            elif any(uid in other['members'] for other in room['cars']):
+                                raise ValueError('你已经在另一队喵。请先用 /离队 退出，再加入这辆车。')
+                            else:
                                 self.forget_late_departure(room, uid)
                                 previous_members = dict(car['members'])
-                                car['members'][uid] = dict(name=name, joined_at=self.clock())
-                                if self.update_timer(car, self.clock()):
+                                now = self.clock()
+                                car['members'][uid] = dict(name=name, joined_at=now)
+                                status = f'已加入{car["number"]}号车，当前 {len(car["members"])} 人。'
+                                if self.update_timer(car, now):
                                     self.notify(room, f'{car["number"]}号车人齐啦，快去接友谊喵！', car['members'])
                                 elif previous_members:
                                     self.notify(room, f'有新成员加入了{car["number"]}号车喵。', previous_members)
-                        elif action == '跑路了再见':
+                    elif action in ('跑路了再见', '解散队伍'):
+                        if len(args) > 1:
+                            raise ValueError('只需指定一个车号喵。')
+                        car = self.select(room, args[0] if args else None, uid)
+                        if action == '跑路了再见':
                             if uid not in car['members']:
-                                raise ValueError('你没有在这队里喵。')
+                                raise ValueError('你没有加入指定车次。直接发送 /离队 可退出你当前所在的车次。')
                             car['members'].pop(uid)
-                            self.notify(room, f'有成员离开了{car["number"]}号车喵。', car['members'])
-                            if not car['members']:
+                            status = f'已退出{car["number"]}号车。'
+                            if car['members']:
+                                self.notify(room, f'有成员离开了{car["number"]}号车喵。', car['members'])
+                            else:
                                 room['cars'].remove(car)
+                                status += '该车已无人，已解散。'
                         else:
                             if uid not in car['members'] and not (not car['members'] and car.get('owner') == uid):
                                 raise ValueError('只有本车成员可以解散队伍喵。')
@@ -642,7 +662,7 @@ class WaitingQueues:
                         if uid not in car['members']:
                             raise ValueError('只有本车成员可以发送群号喵。')
                         if not late and len(car['members']) < 3:
-                            raise ValueError('至少凑满3人才能发送群号喵。')
+                            raise ValueError(f'{car["number"]}号车当前只有 {len(car["members"])} 人，满 3 人后才能发送群号喵。')
                         if late:
                             del room['late_cars'][car['id']]
                         else:
@@ -655,7 +675,7 @@ class WaitingQueues:
                         raise ValueError('请用 /等车帮助 查看指令喵。')
                 room = self.room(scope)
                 await self.flush(scope, room, reserve_reply=True)
-                await self.panel(scope, room)
+                await self.panel(scope, room, status=status)
             except ValueError as exc:
                 await self.emit(scope, self.room(scope), str(exc))
 

@@ -166,6 +166,12 @@ def test_parse_raid_decimal_score_is_error():
     assert any("小数点" in e for e in r.errors)
 
 
+def test_raid_rejects_missing_colon_at_its_original_line_number():
+    result = parse_raid_report("KC踢馆BAR\n\n2026.8.30 21:00\n甲 2:0 乙\n甲　０２　丙")
+    assert result.report is None
+    assert any("第 5 行：比分缺少冒号，请将 ０２ 改为 ０:２" in error for error in result.errors)
+
+
 def test_parse_friendly_decimal_score_is_error_too():
     """友谊赛同一份检查：小数点比分同样拒收。"""
     r = parse_battle_report(
