@@ -30,6 +30,24 @@ _FONT_CANDIDATES_BOLD = [
 
 _font_cache: dict[tuple, object] = {}
 _warned = False
+_DRAGON_ENGRAVING = Path(__file__).with_name("assets") / "dragon_engraving.png"
+
+
+def _draw_dragon_engraving(image, bounds: tuple[int, int, int, int], opacity: float) -> None:
+    from PIL import Image
+
+    left, top, right, bottom = bounds
+    if right <= left or bottom <= top:
+        return
+    try:
+        with Image.open(_DRAGON_ENGRAVING) as asset:
+            engraving = asset.convert("RGBA")
+    except OSError:
+        return
+    with engraving:
+        engraving.thumbnail((right - left, bottom - top), Image.Resampling.LANCZOS)
+        engraving.putalpha(engraving.getchannel("A").point(lambda alpha: round(alpha * opacity)))
+        image.paste(engraving, (right - engraving.width, top + (bottom - top - engraving.height) // 2), engraving)
 
 
 def _load_font(size: int, bold: bool = False):
@@ -108,6 +126,8 @@ def _trend_image(
     width: int = 960,
     height: int = 480,
     scale: float = 1,
+    *,
+    engraved: bool = False,
 ):
     """生成内存中的趋势图，坐标轴由独立趋势图与战绩卡共用。"""
     from PIL import Image, ImageDraw
@@ -126,6 +146,12 @@ def _trend_image(
     plot_w = width - margin_left - margin_right
     plot_h = height - margin_top - margin_bottom
 
+    if engraved:
+        right = width - margin_right - 12
+        bottom = height - margin_bottom - 12
+        _draw_dragon_engraving(
+            img, (max(margin_left, right - 340), max(margin_top, bottom - 132), right, bottom), 0.25
+        )
     draw.text((width / 2, round(22 * scale)), title, font=font_title, fill="black", anchor="mm")
 
     n = len(points)
@@ -230,7 +256,7 @@ def _trend_image(
 def make_trend_chart(points: list[dict], title: str, out_path: Path,
                      width: int = 960, height: int = 480) -> Path:
     """保存独立趋势图；与战绩卡片复用同一绘图和坐标轴逻辑。"""
-    img = _trend_image(points, title, width, height)
+    img = _trend_image(points, title, width, height, engraved=True)
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     img.save(str(out_path))
@@ -362,6 +388,13 @@ def make_record_images(title: str, home_team: str, period: str,
     height = header_h + metrics_h + chart_h + 76
     img = Image.new("RGB", (width, height), "#f3f6fc")
     draw = ImageDraw.Draw(img)
+    engraving_right = width - pad
+    engraving_left = engraving_right - 330
+    text_right = pad + max(font.getlength(text) for text, font, _ in lines)
+    _draw_dragon_engraving(
+        img, (engraving_left, pad, engraving_right, min(header_h - 8, pad + 130)),
+        0.68 if text_right <= engraving_left - 16 else 0.28,
+    )
     y = draw_header(draw, lines)
     y = (draw_tables(draw, y) if details else draw_metrics(draw, metrics, y)) + 8
     if points and not trend_note:
@@ -446,7 +479,7 @@ def make_ranking_image(
         ]
 
     margin = 24
-    title_h = 68
+    title_h = 96
     head_h = 40
     row_h = 44
     metric_head_h = 34
@@ -473,7 +506,15 @@ def make_ranking_image(
     draw.rounded_rectangle((margin, margin, right, img_h - margin), radius=14,
                            fill="white", outline=_BORDER)
 
-    draw.text((margin + _CELL_PAD_X, margin + title_h / 2), title, font=font_title,
+    title_left = margin + _CELL_PAD_X
+    engraving_right = right - _CELL_PAD_X
+    engraving_left = max(title_left, engraving_right - 280)
+    title_right = title_left + font_title.getlength(title)
+    _draw_dragon_engraving(
+        img, (engraving_left, margin + 4, engraving_right, margin + title_h - 4),
+        0.68 if title_right <= engraving_left - 16 else 0.25,
+    )
+    draw.text((title_left, margin + title_h / 2), title, font=font_title,
               fill=_RANK_INK, anchor="lm")
 
     def draw_cell(x, y, w, h, text, font, fill, align, badge=None):

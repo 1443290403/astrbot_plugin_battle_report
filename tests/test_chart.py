@@ -359,6 +359,26 @@ def test_panel_none_matches_omitted(tmp_path):
     assert (a.width, a.height) == (b.width, b.height) == (c.width, c.height)
 
 
+def test_dragon_engraving_is_rendered_on_all_chart_outputs(tmp_path, monkeypatch):
+    cells = build_ranking_cells(_rows())
+    points = [{"date": "2026-12-01", "win_rate": 60, "total": 10}]
+
+    def render(folder):
+        ranking = chart.make_ranking_image(cells, _aligns(cells), "示例排行", folder / "rank.png", panel=_panel())
+        record, = chart.make_record_images(
+            "示例选手", "示例战队", "本月", [("胜率", "60%")], points, folder / "record.png"
+        )
+        trend = chart.make_trend_chart(points, "示例趋势", folder / "trend.png")
+        return ranking, record, trend
+
+    decorated = render(tmp_path / "decorated")
+    monkeypatch.setattr(chart, "_DRAGON_ENGRAVING", tmp_path / "missing.png")
+    for artwork, baseline in zip(decorated, render(tmp_path / "baseline")):
+        with Image.open(artwork) as actual, Image.open(baseline) as plain:
+            assert actual.size == plain.size
+            assert ImageChops.difference(actual, plain).getbbox() is not None
+
+
 @pytest.mark.parametrize("max_rows", [1, None])
 def test_team_summary_stacks_without_widening_or_changing_ranking_rows(tmp_path, max_rows):
     cells = build_ranking_cells(_rows() * 12)
