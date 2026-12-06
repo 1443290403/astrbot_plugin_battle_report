@@ -385,7 +385,6 @@ _ROW_STRIPE = "#f2f6ff"    # 隔行浅条纹
 _ROW_LINE = "#dce4f0"      # 行间分隔线
 _BORDER = "#c9d4e8"        # 外边框
 _MEDAL = {1: "#b8860b", 2: "#808080", 3: "#a0522d"}  # 金银铜
-_TABLE_GAP = 22
 _CELL_PAD_X = 16
 _TITLE_SIZE = 22
 _HEADER_FONT_SIZE = 15
@@ -410,7 +409,7 @@ def make_ranking_image(
         out_path: PNG 保存路径（目录自动创建）。
         max_rows: 最多渲染的数据行数，超出部分以省略行提示；传 None 则显示全部。
         panel: 可选的 `(指标, 数值)` 列表，由 `stats.build_team_panel` 生成。
-            指标和数值分别作为两行，绘制在队员榜上方。
+            指标和数值分别作为两行，紧贴队员榜上方。
 
     Returns:
         保存后的绝对路径。
@@ -443,7 +442,6 @@ def make_ranking_image(
 
     margin = 28
     title_h = 58
-    section_h = 34
     head_h = 44
     row_h = 42
     note_h = 38 if note_text else 0
@@ -453,7 +451,8 @@ def make_ranking_image(
     team_widths = column_widths(team_header, [team_values])
     table_w = max(sum(rank_widths), sum(team_widths))
     rank_h = head_h + row_h * len(shown) + note_h
-    team_h = section_h + head_h + row_h + _TABLE_GAP if panel else 0
+    # 两张表重叠一像素，接缝与外边框同为两像素。
+    team_h = head_h + row_h - 1 if panel else 0
     img_w = 2 * margin + table_w
     img_h = 2 * margin + title_h + team_h + rank_h
 
@@ -504,16 +503,11 @@ def make_ranking_image(
             y += note_h
 
         draw.rectangle([margin, top, xs[-1], y], outline=_BORDER, width=2)
-        return y
 
     y = margin + title_h
     if panel:
-        draw.text((margin, y + section_h / 2), "战队战绩", font=font_head, fill="#1a1a1a", anchor="lm")
-        y = draw_table(
-            team_header, [team_values], team_widths, y + section_h, ["center"] * len(team_header)
-        )
-        y += _TABLE_GAP
-    draw_table(cells[0], shown, rank_widths, y, aligns, ranked=True)
+        draw_table(team_header, [team_values], team_widths, y, ["center"] * len(team_header))
+    draw_table(cells[0], shown, rank_widths, y + team_h, aligns, ranked=True)
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)

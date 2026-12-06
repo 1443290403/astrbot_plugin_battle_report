@@ -333,14 +333,14 @@ def test_team_summary_uses_one_header_row_and_one_value_row(tmp_path, monkeypatc
     chart.make_ranking_image(cells, _aligns(cells), "t", tmp_path / "p.png", panel=panel)
 
     assert [text for _, text in texts] == [
-        "t", "战队战绩", *(label for label, _ in panel), *(value for _, value in panel),
+        "t", *(label for label, _ in panel), *(value for _, value in panel),
         *(str(cell) for row in cells for cell in row),
     ]
     count = len(panel)
-    team_header_y = {xy[1] for xy, _ in texts[2:2 + count]}
-    team_value_y = {xy[1] for xy, _ in texts[2 + count:2 + 2 * count]}
+    team_header_y = {xy[1] for xy, _ in texts[1:1 + count]}
+    team_value_y = {xy[1] for xy, _ in texts[1 + count:1 + 2 * count]}
     assert len(team_header_y) == len(team_value_y) == 1
-    assert max(team_header_y) < min(team_value_y) < texts[2 + 2 * count][0][1]
+    assert max(team_header_y) < min(team_value_y) < texts[1 + 2 * count][0][1]
 
 
 def test_panel_none_matches_omitted(tmp_path):
@@ -376,7 +376,12 @@ def test_team_summary_stacks_without_widening_or_changing_ranking_rows(tmp_path,
             stacked.crop((0, rank_top + offset, stacked.width, stacked.height)),
         ).getbbox() is None
         team_header_y = next(y for y in range(rank_top + offset) if stacked.getpixel((32, y)) == blue)
+        assert team_header_y == rank_top
         assert stacked.getpixel((stacked.width - 32, team_header_y)) == blue
+        border = ImageColor.getrgb(chart._BORDER)
+        rank_header_y = rank_top + offset
+        seam = [y for y in range(team_header_y, rank_header_y) if stacked.getpixel((32, y)) == border]
+        assert seam == [rank_header_y - 2, rank_header_y - 1]
 
 
 def test_rank_aligns_matches_header_columns():
