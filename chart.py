@@ -33,21 +33,45 @@ _warned = False
 _DRAGON_ENGRAVING = Path(__file__).with_name("assets") / "dragon_engraving.png"
 
 
-def _draw_dragon_engraving(image, bounds: tuple[int, int, int, int], opacity: float) -> None:
-    from PIL import Image
+def _draw_dragon_border(image) -> None:
+    """沿纸边绘制细线与刻纹，四角的龙纹朝内。"""
+    from PIL import Image, ImageDraw, ImageOps
 
-    left, top, right, bottom = bounds
-    if right <= left or bottom <= top:
+    width, height = image.size
+    if width < 160 or height < 90:
         return
     try:
         with Image.open(_DRAGON_ENGRAVING) as asset:
             engraving = asset.convert("RGBA")
     except OSError:
         return
+
     with engraving:
-        engraving.thumbnail((right - left, bottom - top), Image.Resampling.LANCZOS)
-        engraving.putalpha(engraving.getchannel("A").point(lambda alpha: round(alpha * opacity)))
-        image.paste(engraving, (right - engraving.width, top + (bottom - top - engraving.height) // 2), engraving)
+        engraving.thumbnail((min(72, width // 5), 24), Image.Resampling.LANCZOS)
+        engraving.putalpha(engraving.getchannel("A").point(lambda alpha: round(alpha * 0.82)))
+        draw = ImageDraw.Draw(image)
+        outline, trim = "#a7bbc9", "#c0ced9"
+        draw.rounded_rectangle((5, 5, width - 6, height - 6), radius=9, outline=outline)
+
+        def rail(start, end, inset, *, vertical=False):
+            def point(position, offset=0):
+                return (inset + offset, position) if vertical else (position, inset + offset)
+
+            draw.line((point(start), point(end)), fill=trim)
+            for position in range(start + 18, end - 10, 36):
+                draw.line((point(position - 5), point(position, -3), point(position + 5),
+                           point(position, 3), point(position - 5)), fill=outline)
+
+        corner_end = 18 + engraving.width
+        rail(corner_end, width - corner_end - 1, 11)
+        rail(corner_end, width - corner_end - 1, height - 12)
+        rail(22, height - 23, 11, vertical=True)
+        rail(22, height - 23, width - 12, vertical=True)
+
+        with ImageOps.mirror(engraving) as reflected:
+            for y in (7, height - 7 - engraving.height):
+                image.paste(engraving, (14, y), engraving)
+                image.paste(reflected, (width - 14 - reflected.width, y), reflected)
 
 
 def _load_font(size: int, bold: bool = False):
@@ -127,7 +151,7 @@ def _trend_image(
     height: int = 480,
     scale: float = 1,
     *,
-    engraved: bool = False,
+    framed: bool = False,
 ):
     """生成内存中的趋势图，坐标轴由独立趋势图与战绩卡共用。"""
     from PIL import Image, ImageDraw
@@ -136,6 +160,8 @@ def _trend_image(
         raise ValueError("无可绘制的数据点")
 
     img = Image.new("RGB", (width, height), "white")
+    if framed:
+        _draw_dragon_border(img)
     draw = ImageDraw.Draw(img)
 
     font_title = _load_font(round(20 * scale))
@@ -146,13 +172,8 @@ def _trend_image(
     plot_w = width - margin_left - margin_right
     plot_h = height - margin_top - margin_bottom
 
-    if engraved:
-        right = width - margin_right - 12
-        bottom = height - margin_bottom - 12
-        _draw_dragon_engraving(
-            img, (max(margin_left, right - 340), max(margin_top, bottom - 132), right, bottom), 0.25
-        )
-    draw.text((width / 2, round(22 * scale)), title, font=font_title, fill="black", anchor="mm")
+    title_y = round((30 if framed else 22) * scale)
+    draw.text((width / 2, title_y), title, font=font_title, fill="black", anchor="mm")
 
     n = len(points)
     # 首尾点与坐标轴边界留出等量空白，单点居中；两条曲线和日期共用。
@@ -243,11 +264,13 @@ def _trend_image(
             draw.text(label_pos, end, font=font_small, fill="black", anchor="ma")
 
     # 图例放在绘图区外，标明缩放范围，避免遮住放大后的曲线。
-    draw.text((margin_left, height - 14), f"胜率轴：{y_min}%–{y_max}%",
+    legend_y = height - (22 if framed else 14)
+    legend_left = margin_left + (12 if framed else 0)
+    draw.text((legend_left, legend_y), f"胜率轴：{y_min}%–{y_max}%",
               font=font_small, fill="gray", anchor="lm")
-    draw.text((width - margin_right - 100, height - 14), "■ 累计胜率",
+    draw.text((width - margin_right - 100, legend_y), "■ 累计胜率",
               font=font_small, fill="#2f6fed", anchor="rm")
-    draw.text((width - margin_right, height - 14), "-- 累计场次",
+    draw.text((width - margin_right, legend_y), "-- 累计场次",
               font=font_small, fill="#999999", anchor="rm")
 
     return img
@@ -256,7 +279,7 @@ def _trend_image(
 def make_trend_chart(points: list[dict], title: str, out_path: Path,
                      width: int = 960, height: int = 480) -> Path:
     """保存独立趋势图；与战绩卡片复用同一绘图和坐标轴逻辑。"""
-    img = _trend_image(points, title, width, height, engraved=True)
+    img = _trend_image(points, title, width, height, framed=True)
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     img.save(str(out_path))
@@ -387,14 +410,8 @@ def make_record_images(title: str, home_team: str, period: str,
                  if details else ((len(metrics) + 1) // 2) * 108)
     height = header_h + metrics_h + chart_h + 76
     img = Image.new("RGB", (width, height), "#f3f6fc")
+    _draw_dragon_border(img)
     draw = ImageDraw.Draw(img)
-    engraving_right = width - pad
-    engraving_left = engraving_right - 330
-    text_right = pad + max(font.getlength(text) for text, font, _ in lines)
-    _draw_dragon_engraving(
-        img, (engraving_left, pad, engraving_right, min(header_h - 8, pad + 130)),
-        0.68 if text_right <= engraving_left - 16 else 0.28,
-    )
     y = draw_header(draw, lines)
     y = (draw_tables(draw, y) if details else draw_metrics(draw, metrics, y)) + 8
     if points and not trend_note:
@@ -406,7 +423,7 @@ def make_record_images(title: str, home_team: str, period: str,
         draw.rounded_rectangle((pad, y, width - pad, y + chart_h), radius=16, fill="white")
         draw.text((width // 2, y + chart_h // 2), trend_note or "本期暂无友谊胜负记录",
                   font=body_font, fill=muted, anchor="mm")
-    draw.text((pad, height - 40), "平局不计胜率 · 踢馆积分单独统计", font=small_font, fill=muted)
+    draw.text((pad, height - 60), "平局不计胜率 · 踢馆积分单独统计", font=small_font, fill=muted)
     img.save(out_path)
     img.close()
     return [out_path.resolve()]
@@ -479,7 +496,8 @@ def make_ranking_image(
         ]
 
     margin = 24
-    title_h = 96
+    paper_margin_y = 32
+    title_h = 68
     head_h = 40
     row_h = 44
     metric_head_h = 34
@@ -499,22 +517,15 @@ def make_ranking_image(
     team_h = metric_head_h + metric_row_h if panel else 0
     right = margin + table_w
     img_w = 2 * margin + table_w
-    img_h = 2 * margin + title_h + team_h + rank_h + footer_h
+    img_h = 2 * paper_margin_y + title_h + team_h + rank_h + footer_h
 
     img = Image.new("RGB", (img_w, img_h), _RANK_CANVAS)
+    _draw_dragon_border(img)
     draw = ImageDraw.Draw(img)
-    draw.rounded_rectangle((margin, margin, right, img_h - margin), radius=14,
+    draw.rounded_rectangle((margin, paper_margin_y, right, img_h - paper_margin_y), radius=14,
                            fill="white", outline=_BORDER)
 
-    title_left = margin + _CELL_PAD_X
-    engraving_right = right - _CELL_PAD_X
-    engraving_left = max(title_left, engraving_right - 280)
-    title_right = title_left + font_title.getlength(title)
-    _draw_dragon_engraving(
-        img, (engraving_left, margin + 4, engraving_right, margin + title_h - 4),
-        0.68 if title_right <= engraving_left - 16 else 0.25,
-    )
-    draw.text((title_left, margin + title_h / 2), title, font=font_title,
+    draw.text((margin + _CELL_PAD_X, paper_margin_y + title_h / 2), title, font=font_title,
               fill=_RANK_INK, anchor="lm")
 
     def draw_cell(x, y, w, h, text, font, fill, align, badge=None):
@@ -572,7 +583,7 @@ def make_ranking_image(
             draw.text((margin + _CELL_PAD_X, y + note_h / 2), note_text,
                       font=font_note, fill=_RANK_MUTED, anchor="lm")
 
-    y = margin + title_h
+    y = paper_margin_y + title_h
     if panel:
         draw_table(team_header, [team_values], team_widths, team_fonts, y, ["center"] * len(team_header))
     draw_table(rank_header, shown, rank_widths, rank_fonts, y + team_h, aligns, ranked=True)

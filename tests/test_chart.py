@@ -359,7 +359,7 @@ def test_panel_none_matches_omitted(tmp_path):
     assert (a.width, a.height) == (b.width, b.height) == (c.width, c.height)
 
 
-def test_dragon_engraving_is_rendered_on_all_chart_outputs(tmp_path, monkeypatch):
+def test_dragon_border_frames_all_chart_outputs_without_covering_content(tmp_path, monkeypatch):
     cells = build_ranking_cells(_rows())
     points = [{"date": "2026-12-01", "win_rate": 60, "total": 10}]
 
@@ -376,7 +376,12 @@ def test_dragon_engraving_is_rendered_on_all_chart_outputs(tmp_path, monkeypatch
     for artwork, baseline in zip(decorated, render(tmp_path / "baseline")):
         with Image.open(artwork) as actual, Image.open(baseline) as plain:
             assert actual.size == plain.size
-            assert ImageChops.difference(actual, plain).getbbox() is not None
+            difference = ImageChops.difference(actual, plain)
+            width, height = actual.size
+            for side in ((0, 0, width, 16), (0, height - 16, width, height),
+                         (0, 32, 16, height - 32), (width - 16, 32, width, height - 32)):
+                assert difference.crop(side).getbbox() is not None
+            assert difference.crop((16, 32, width - 16, height - 32)).getbbox() is None
 
 
 @pytest.mark.parametrize("max_rows", [1, None])
@@ -393,8 +398,8 @@ def test_team_summary_stacks_without_widening_or_changing_ranking_rows(tmp_path,
         rank_top = next(y for y in range(base.height) if base.getpixel((32, y)) == rank_color)
         # 队员表及省略行仅向下平移，两张表在有效宽度上对齐。
         assert ImageChops.difference(
-            base.crop((0, rank_top, base.width, base.height)),
-            stacked.crop((0, rank_top + offset, stacked.width, stacked.height)),
+            base.crop((16, rank_top, base.width - 16, base.height - 32)),
+            stacked.crop((16, rank_top + offset, stacked.width - 16, stacked.height - 32)),
         ).getbbox() is None
         team_header_y = next(y for y in range(rank_top + offset) if stacked.getpixel((32, y)) == team_color)
         seam = rank_top + offset - 1
