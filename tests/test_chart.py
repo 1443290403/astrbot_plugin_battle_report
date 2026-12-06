@@ -1,6 +1,6 @@
 """排行表格与胜率趋势图片渲染测试。"""
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageColor
 
 import chart
 import pytest
@@ -305,7 +305,7 @@ def test_make_ranking_image_with_bonus_column(tmp_path):
     cells = build_ranking_cells(rows)
     assert len(cells[0]) == 15
     img = Image.open(
-        chart.make_ranking_image(cells, _aligns(cells), "t", tmp_path / "b.png")
+        chart.make_ranking_image(cells, _aligns(cells), "t", tmp_path / "b.png", panel=_panel())
     )
     assert img.format == "PNG"
 
@@ -317,33 +317,30 @@ def _panel():
     ]
 
 
-def test_panel_taller_than_table_is_not_clipped(tmp_path):
-    """面板 8 行(338px) 比「只有 1 名队员」的表格(86px) 高 —— 图必须长高容纳它。
+def test_team_summary_uses_one_header_row_and_one_value_row(tmp_path, monkeypatch):
+    from PIL import ImageDraw
 
-    这是 `body_h = max(table_h, panel_h)` 的回归护栏：去掉 max() 后画布
-    按表格的高度开，Pillow 画到画布外**不报错**，面板后 5 行被静默裁掉，
-    两种写法都不抛异常 —— 只有 assert 高度变大才拦得住。
-    """
+    texts = []
+    draw_text = ImageDraw.ImageDraw.text
+
+    def capture(draw, xy, text, *args, **kwargs):
+        texts.append((xy, text))
+        return draw_text(draw, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", capture)
     cells = build_ranking_cells(_rows()[:1])
-    h_panel = Image.open(
-        chart.make_ranking_image(cells, _aligns(cells), "t", tmp_path / "p.png", 30, _panel())
-    ).height
-    h_none = Image.open(
-        chart.make_ranking_image(cells, _aligns(cells), "t", tmp_path / "n.png")
-    ).height
-    assert h_panel > h_none
+    panel = _panel()
+    chart.make_ranking_image(cells, _aligns(cells), "t", tmp_path / "p.png", panel=panel)
 
-
-def test_panel_does_not_shrink_tall_table(tmp_path):
-    """表格比面板高时高度不受影响（从另一侧钉住 max()，避免写成 `panel_h`）。"""
-    cells = build_ranking_cells(_rows() * 12)  # 36 行 → 截到 30 行
-    h_panel = Image.open(
-        chart.make_ranking_image(cells, _aligns(cells), "t", tmp_path / "p.png", 30, _panel())
-    ).height
-    h_none = Image.open(
-        chart.make_ranking_image(cells, _aligns(cells), "t", tmp_path / "n.png", 30)
-    ).height
-    assert h_panel == h_none
+    assert [text for _, text in texts] == [
+        "t", "战队战绩", *(label for label, _ in panel), *(value for _, value in panel),
+        *(str(cell) for row in cells for cell in row),
+    ]
+    count = len(panel)
+    team_header_y = {xy[1] for xy, _ in texts[2:2 + count]}
+    team_value_y = {xy[1] for xy, _ in texts[2 + count:2 + 2 * count]}
+    assert len(team_header_y) == len(team_value_y) == 1
+    assert max(team_header_y) < min(team_value_y) < texts[2 + 2 * count][0][1]
 
 
 def test_panel_none_matches_omitted(tmp_path):
@@ -362,18 +359,24 @@ def test_panel_none_matches_omitted(tmp_path):
     assert (a.width, a.height) == (b.width, b.height) == (c.width, c.height)
 
 
-def test_panel_widens_image_and_coexists_with_note(tmp_path):
-    """面板加宽图片；`max_rows=1` 触发省略行时面板仍能渲染（note_h 与面板共存）。"""
+@pytest.mark.parametrize("max_rows", [1, None])
+def test_team_summary_stacks_without_widening_or_changing_ranking_rows(tmp_path, max_rows):
     cells = build_ranking_cells(_rows() * 12)
     aligns = _aligns(cells)
-    w_none = Image.open(
-        chart.make_ranking_image(cells, aligns, "t", tmp_path / "n.png", 1)
-    ).width
-    img = Image.open(
-        chart.make_ranking_image(cells, aligns, "t", tmp_path / "p.png", 1, _panel())
-    )
-    assert img.width > w_none
-    assert img.format == "PNG"
+    base_path = chart.make_ranking_image(cells, aligns, "t", tmp_path / "n.png", max_rows)
+    stacked_path = chart.make_ranking_image(cells, aligns, "t", tmp_path / "p.png", max_rows, _panel())
+    with Image.open(base_path) as base, Image.open(stacked_path) as stacked:
+        assert stacked.width == base.width and stacked.height > base.height
+        offset = stacked.height - base.height
+        blue = ImageColor.getrgb(chart._HEADER_BG)
+        rank_top = next(y for y in range(base.height) if base.getpixel((32, y)) == blue)
+        # 队员表及省略行仅向下平移，两张表在有效宽度上对齐。
+        assert ImageChops.difference(
+            base.crop((0, rank_top, base.width, base.height)),
+            stacked.crop((0, rank_top + offset, stacked.width, stacked.height)),
+        ).getbbox() is None
+        team_header_y = next(y for y in range(rank_top + offset) if stacked.getpixel((32, y)) == blue)
+        assert stacked.getpixel((stacked.width - 32, team_header_y)) == blue
 
 
 def test_rank_aligns_matches_header_columns():

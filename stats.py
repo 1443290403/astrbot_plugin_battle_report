@@ -581,25 +581,17 @@ def attach_bonus(rows: list[dict], bonus_map: dict[str, float]) -> list[dict]:
     return rows
 
 
-# 面板行序（左标签）。v1.15.0 加入，顺序由用户指定：总场数在最上、积分在最下。
+# 战队战绩指标按总场数到积分的顺序横向展示。
 _TEAM_PANEL_LABELS = ["总场数", "守馆首轮", "守馆", "踢馆", "胜场", "负场", "胜率", "积分"]
 
 
 def build_team_panel(record: dict) -> list[tuple[str, str]]:
-    """排行图片左侧「战队战绩」面板的 8 行 `(左标签, 右值)`。
+    """排行图片上方「战队战绩」表格的 8 个 `(指标, 数值)`。
 
     `record` 是 `database.get_home_team_record` 的返回值。
 
-    ⚠️ **守馆首轮 / 守馆 / 踢馆 三行是「各自赚了多少」的原始分量**：
-    `ceil(次数/3)` 与 `attack_points`，**刻意不走 `raid_defense_points`** ——
-    那个函数带 10 分月度封顶。封顶只体现在「积分」行（取自 `total_points`）。
-    所以守馆多的月份里，三行之和会**大于**「积分 − 友谊积分」（被封顶吃掉的部分
-    不体现），且面板上看不到 SHUT DOWN 的痕迹。这是既定口径，不是 bug
-    —— 见 REQUIREMENTS §5-M14 与 §10 的登记条目。
-    「积分」行与排行表格的「总积分」列同源，所以面板和表格永远不矛盾。
-
-    文字表格（`format_player_ranking`）**没有**这个面板：那 14/15 列的契约由
-    `build_ranking_cells` 独占，面板是图片独有的（见 REQUIREMENTS §10）。
+    守馆首轮、守馆和踢馆取未封顶的原始分量 `ceil(次数/3)` 和 `attack_points`。
+    「积分」取应用月度封顶后的 `total_points`，与排行表格「总积分」列同源。
     """
     return [
         ("总场数", str(int(record.get("total", 0) or 0))),

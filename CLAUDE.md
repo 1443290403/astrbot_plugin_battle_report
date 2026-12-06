@@ -27,7 +27,7 @@ AstrBot 战队战报插件：QQ 群约战排表 + 战报解析入库 + 跨群统
 - **写迁移必须可重放**：`_init_schema` 没有外层 try/except，任何一条 ALTER 失败 → `initialize()` 抛异常 → `db_ready=False` → 全插件不可用。加列/索引前一律先用 `information_schema` 探测
 - **战队解析只有一条路径**：`_require_home()`（必须群绑定）。别再引入配置兜底（v1.13.0 刚删掉 `_get_effective_home` + `home_team` 配置）
 - **加排行列**：`_RANK_HEADERS` 改完，`rank_aligns(ncols)` 自动跟随，但 `build_ranking_cells` 的**数据行是手写定长列表**，必须手动同步
-- **排行图片左侧的「战队战绩」面板**（`stats.build_team_panel`）**不走 `build_ranking_cells`** —— 那 14/15 列的契约由它独占。面板是图片独有的展示层，文字表格（`format_player_ranking`）没有它。加行要同步 `_TEAM_PANEL_LABELS` 与返回值列表两处
+- **排行图片上方的「战队战绩」表格**使用 `stats.build_team_panel` 提供的指标和值。队员榜的 14/15 列使用 `build_ranking_cells`。添加战队战绩指标时同步 `_TEAM_PANEL_LABELS` 和返回值列表。
 - **改名次口径**：唯一实现是 `stats.ranks_for()`，排行榜表格与 `/结算` 发奖金共用——另写一份会让榜上第 1 名按第 2 档发钱
 - **奖金列开关**：唯一实现是 `stats.attach_bonus(rows, bonus_map)`，`bonus_map` 空就**一个 `bonus` 键都不加**——`build_ranking_cells` 正是靠「行里有没有这个键」决定加不加第 15 列。写成无条件赋值会让未结算月份也长出整列 0
 - **`/结算` 是双模式命令**（`main.settle`）：`_is_manager` 之前是共用的（`_require_home`、参数解析、`settle_month_range`），之后分叉 —— **写路径**（管理员）和**只读查询**（其他人）。**加任何写操作必须放进 `is_admin` 分支内**，放到分叉前会让群员的查询也写库。两个回执 `format_settlement` / `format_settlement_view` 的抬头**刻意不同形**（「结算完成」/「结算查询」），行体共用 `stats._settlement_lines`

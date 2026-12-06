@@ -477,7 +477,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.40.12")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.40.13")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -2749,10 +2749,7 @@ class BattleReportPlugin(Star):
             else:
                 min_games = int(self.config.get("min_games", 1) or 1)
                 month_label = f"{month}月" if month else "本月"
-                # 图片左侧的「战队战绩」面板（v1.15.0）。默认 None ——
-                # `/排行 全部` 是跨队榜，面板属于单个战队，不给它加。
-                # 必须在分支**之前**初始化，否则那条分支会 UnboundLocalError，
-                # 被下面那个宽 except 吞成「❌ 查询出错」，很难查。
+                # 战队战绩表只用于单个战队的个人榜。
                 if scope in ("全部", "所有"):
                     comment_scope = "全战队个人榜"
                     rows = await self.db.get_player_ranking(
@@ -2781,7 +2778,7 @@ class BattleReportPlugin(Star):
                     title = f"个人积分榜（{home_team} · 共 {len(rows)} 人 · {month_label}）"
                     caption = f"🏆 {home_team} 个人榜喵～（{month_label}）"
                     max_rows = None  # 全部队员，不截断
-                    # 战队面板与表格用同一对 date_from/date_to，必然是同一个月份窗口
+                    # 战队战绩与队员榜共用查询日期。
                     rec = await self.db.get_home_team_record(home_team, date_from, date_to)
                     panel = stats.build_team_panel(rec)
                 comment_rows = rows
