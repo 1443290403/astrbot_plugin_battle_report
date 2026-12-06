@@ -368,20 +368,20 @@ def test_team_summary_stacks_without_widening_or_changing_ranking_rows(tmp_path,
     with Image.open(base_path) as base, Image.open(stacked_path) as stacked:
         assert stacked.width == base.width and stacked.height > base.height
         offset = stacked.height - base.height
-        blue = ImageColor.getrgb(chart._HEADER_BG)
-        rank_top = next(y for y in range(base.height) if base.getpixel((32, y)) == blue)
+        rank_color = ImageColor.getrgb(chart._HEADER_BG)
+        team_color = ImageColor.getrgb(chart._TEAM_BG)
+        rank_top = next(y for y in range(base.height) if base.getpixel((32, y)) == rank_color)
         # 队员表及省略行仅向下平移，两张表在有效宽度上对齐。
         assert ImageChops.difference(
             base.crop((0, rank_top, base.width, base.height)),
             stacked.crop((0, rank_top + offset, stacked.width, stacked.height)),
         ).getbbox() is None
-        team_header_y = next(y for y in range(rank_top + offset) if stacked.getpixel((32, y)) == blue)
-        assert team_header_y == rank_top
-        assert stacked.getpixel((stacked.width - 32, team_header_y)) == blue
-        border = ImageColor.getrgb(chart._BORDER)
-        rank_header_y = rank_top + offset
-        seam = [y for y in range(team_header_y, rank_header_y) if stacked.getpixel((32, y)) == border]
-        assert seam == [rank_header_y - 2, rank_header_y - 1]
+        team_header_y = next(y for y in range(rank_top + offset) if stacked.getpixel((32, y)) == team_color)
+        seam = rank_top + offset - 1
+        assert team_header_y == rank_top - 1
+        for x in (32, stacked.width - 32):
+            assert all(stacked.getpixel((x, y)) == team_color for y in range(team_header_y, seam))
+            assert stacked.getpixel((x, seam)) == ImageColor.getrgb(chart._BORDER)
 
 
 def test_rank_aligns_matches_header_columns():

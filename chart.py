@@ -378,18 +378,21 @@ def make_record_images(title: str, home_team: str, period: str,
     img.close()
     return [out_path.resolve()]
 
-# 浅色简洁配色
-_HEADER_BG = "#2f6fed"     # 表头蓝
-_HEADER_FG = "#ffffff"
-_ROW_STRIPE = "#f2f6ff"    # 隔行浅条纹
-_ROW_LINE = "#dce4f0"      # 行间分隔线
-_BORDER = "#c9d4e8"        # 外边框
-_MEDAL = {1: "#b8860b", 2: "#808080", 3: "#a0522d"}  # 金银铜
-_CELL_PAD_X = 16
-_TITLE_SIZE = 22
-_HEADER_FONT_SIZE = 15
-_DATA_FONT_SIZE = 15
-_NOTE_FONT_SIZE = 13
+_RANK_CANVAS = "#f1f5f3"
+_RANK_INK = "#182d2c"
+_RANK_MUTED = "#516665"
+_RANK_ACCENT = "#126357"
+_TEAM_BG = "#eaf4ef"
+_HEADER_BG = "#f3f6f5"
+_ROW_STRIPE = "#fafcfb"
+_ROW_LINE = "#e6edeb"
+_BORDER = "#d6e2de"
+_MEDAL = {
+    1: ("#f8eed6", "#78500f"),
+    2: ("#eaf0f4", "#435969"),
+    3: ("#f5eae3", "#784931"),
+}
+_CELL_PAD_X = 15
 
 
 def make_ranking_image(
@@ -426,53 +429,69 @@ def make_ranking_image(
         truncated = len(data_rows) - max_rows
     shown = data_rows if truncated <= 0 else data_rows[:max_rows]
 
-    font_title = _load_font(_TITLE_SIZE, bold=True)
-    font_head = _load_font(_HEADER_FONT_SIZE, bold=True)
-    font_data = _load_font(_DATA_FONT_SIZE)
-    font_note = _load_font(_NOTE_FONT_SIZE)
+    font_title = _load_font(25, bold=True)
+    font_head = _load_font(14, bold=True)
+    font_data = _load_font(15)
+    font_emphasis = _load_font(15, bold=True)
+    font_metric = _load_font(22, bold=True)
+    font_note = _load_font(13)
     note_text = f"… 其余 {truncated} 人未显示" if truncated > 0 else None
 
-    def column_widths(header, rows):
+    def column_widths(header, rows, fonts):
         return [
             ceil(max(font_head.getlength(str(label)),
-                     max(font_data.getlength(str(row[c])) for row in rows)))
+                     max(font.getlength(str(row[c])) for row in rows)))
             + 2 * _CELL_PAD_X
-            for c, label in enumerate(header)
+            for c, (label, font) in enumerate(zip(header, fonts))
         ]
 
-    margin = 28
-    title_h = 58
-    head_h = 44
-    row_h = 42
-    note_h = 38 if note_text else 0
+    margin = 24
+    title_h = 68
+    head_h = 40
+    row_h = 44
+    metric_head_h = 34
+    metric_row_h = 46
+    note_h = 36 if note_text else 0
+    footer_h = 12
 
-    rank_widths = column_widths(cells[0], shown)
+    rank_header = cells[0]
+    rank_fonts = [font_emphasis if label in ("排名", "队员", "总积分") else font_data
+                  for label in rank_header]
+    rank_widths = column_widths(rank_header, shown, rank_fonts)
     team_header, team_values = zip(*panel) if panel else ((), ())
-    team_widths = column_widths(team_header, [team_values])
+    team_fonts = [font_metric] * len(team_header)
+    team_widths = column_widths(team_header, [team_values], team_fonts)
     table_w = max(sum(rank_widths), sum(team_widths))
     rank_h = head_h + row_h * len(shown) + note_h
-    # 两张表重叠一像素，接缝与外边框同为两像素。
-    team_h = head_h + row_h - 1 if panel else 0
+    team_h = metric_head_h + metric_row_h if panel else 0
+    right = margin + table_w
     img_w = 2 * margin + table_w
-    img_h = 2 * margin + title_h + team_h + rank_h
+    img_h = 2 * margin + title_h + team_h + rank_h + footer_h
 
-    img = Image.new("RGB", (img_w, img_h), "white")
+    img = Image.new("RGB", (img_w, img_h), _RANK_CANVAS)
     draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle((margin, margin, right, img_h - margin), radius=14,
+                           fill="white", outline=_BORDER)
 
-    draw.text((img_w / 2, margin + title_h / 2), title, font=font_title,
-              fill="#1a1a1a", anchor="mm")
+    draw.text((margin + _CELL_PAD_X, margin + title_h / 2), title, font=font_title,
+              fill=_RANK_INK, anchor="lm")
 
-    def draw_cell(x, y, w, h, text, font, fill, align):
+    def draw_cell(x, y, w, h, text, font, fill, align, badge=None):
         t = str(text)
+        text_w = font.getlength(t)
         if align == "left":
             tx = x + _CELL_PAD_X
         elif align == "center":
-            tx = x + (w - font.getlength(t)) / 2
+            tx = x + (w - text_w) / 2
         else:  # right
-            tx = x + w - _CELL_PAD_X - font.getlength(t)
-        draw.text((tx, y + h / 2), t, font=font, fill=fill, anchor="lm")
+            tx = x + w - _CELL_PAD_X - text_w
+        center_y = y + h / 2
+        if badge:
+            draw.rounded_rectangle((tx - 8, center_y - 12, tx + text_w + 8, center_y + 12),
+                                   radius=12, fill=badge)
+        draw.text((tx, center_y), t, font=font, fill=fill, anchor="lm")
 
-    def draw_table(header, rows, widths, top, alignments, *, ranked=False):
+    def draw_table(header, rows, widths, fonts, top, alignments, *, ranked=False):
         # 将剩余宽度分配给各列，让两张表的左右边缘对齐。
         extra, remainder = divmod(table_w - sum(widths), len(widths))
         widths = [w + extra + (c < remainder) for c, w in enumerate(widths)]
@@ -480,34 +499,42 @@ def make_ranking_image(
         for w in widths:
             xs.append(xs[-1] + w)
 
+        header_h, data_h = (head_h, row_h) if ranked else (metric_head_h, metric_row_h)
+        accent_labels = ("总积分",) if ranked else ("胜率", "积分")
         y = top
-        draw.rectangle([margin, y, xs[-1], y + head_h], fill=_HEADER_BG)
+        background_h = header_h if ranked else header_h + data_h
+        draw.rectangle((margin + 1, y, right - 1, y + background_h - 1),
+                       fill=_HEADER_BG if ranked else _TEAM_BG)
+        if ranked:
+            draw.line((margin + 1, y, right - 1, y), fill=_BORDER)
         for c, label in enumerate(header):
-            draw_cell(xs[c], y, widths[c], head_h, label, font_head, _HEADER_FG, alignments[c])
-        y += head_h
+            draw_cell(xs[c], y, widths[c], header_h, label, font_head, _RANK_MUTED, alignments[c])
+        if not ranked:
+            for x in xs[1:-1]:
+                draw.line((x, top + 16, x, top + background_h - 16), fill=_BORDER)
+        y += header_h
 
         for i, row in enumerate(rows):
-            if i % 2 == 1:
-                draw.rectangle([margin, y, xs[-1], y + row_h], fill=_ROW_STRIPE)
+            if ranked:
+                if i % 2 == 1:
+                    draw.rectangle((margin + 1, y, right - 1, y + data_h - 1), fill=_ROW_STRIPE)
+                draw.line((margin + 1, y, right - 1, y), fill=_ROW_LINE)
             for c, w in enumerate(widths):
                 value = row[c]
-                fill = _MEDAL.get(value, "#1a1a1a") if ranked and c == 0 else "#1a1a1a"
-                draw_cell(xs[c], y, w, row_h, value, font_data, fill, alignments[c])
-            draw.line([(margin, y + row_h), (xs[-1], y + row_h)], fill=_ROW_LINE, width=1)
-            y += row_h
+                fill = _RANK_ACCENT if header[c] in accent_labels else _RANK_INK
+                badge, fill = _MEDAL.get(value, (None, fill)) if ranked and c == 0 else (None, fill)
+                draw_cell(xs[c], y, w, data_h, value, fonts[c], fill, alignments[c], badge)
+            y += data_h
 
         if ranked and note_text:
-            draw.line([(margin, y), (xs[-1], y)], fill=_ROW_LINE, width=1)
+            draw.line((margin + 1, y, right - 1, y), fill=_ROW_LINE)
             draw.text((margin + _CELL_PAD_X, y + note_h / 2), note_text,
-                      font=font_note, fill="#888888", anchor="lm")
-            y += note_h
-
-        draw.rectangle([margin, top, xs[-1], y], outline=_BORDER, width=2)
+                      font=font_note, fill=_RANK_MUTED, anchor="lm")
 
     y = margin + title_h
     if panel:
-        draw_table(team_header, [team_values], team_widths, y, ["center"] * len(team_header))
-    draw_table(cells[0], shown, rank_widths, y + team_h, aligns, ranked=True)
+        draw_table(team_header, [team_values], team_widths, team_fonts, y, ["center"] * len(team_header))
+    draw_table(rank_header, shown, rank_widths, rank_fonts, y + team_h, aligns, ranked=True)
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)

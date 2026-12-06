@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.40.14-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.40.15-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -146,6 +146,7 @@
 - **所有列居中**（文字表格与图片表格一致）
 - **该月已结算过**时，末尾多一列「奖金」（共 15 列）；没结算过的月份不显示这列
 - 本战队个人榜图片在主标题下直接显示**战队战绩表**的指标表头。八列依次为总场数、守馆首轮、守馆、踢馆、胜场、负场、胜率和积分。队员排名紧贴战绩表下方，两张表左右对齐。
+- 排行图片使用浅色表头和细分隔线。队员名与总积分加粗，前三名的排名数字使用金、银、铜底色。
 - 末尾可加月份，如 `/排行 七月`
 - 配置点评人格后，榜单发出后会附上简短的一段点评，不带标题；本队个人榜、全战队个人榜、队伍对战记录都支持，图片或文字展示均可。
 - 在插件配置的 **插件 AI 人格**（`ai_persona_id`）下拉框中，可选择 AstrBot 已配置的人格。插件内 AI 功能共用这一套，所有群一致；留空只显示排行，不调用模型，也不发送点评提示。模型继续使用 AstrBot 当前会话配置，无需另填 API Key。`ranking_ai_comment` 默认开启，可按需关闭。
@@ -515,7 +516,7 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.40.14 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.40.14.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.40.15 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.40.15.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
@@ -563,6 +564,10 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.40.15
+
+- 优化排行图片样式。浅色表头和细分隔线区分数据行，战队指标用大号数字，队员榜突出队员名、总积分与前三名。
 
 ### v1.40.14
 
