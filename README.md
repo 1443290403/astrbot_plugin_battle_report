@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.40.11-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.40.12-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -516,7 +516,7 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.40.11 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.40.11.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.40.12 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.40.12.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
@@ -564,6 +564,10 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.40.12
+
+- 移除战报提交失败回执中的通用格式示例。回执仍提供具体原因和已取得的战报原文。
 
 ### v1.40.11
 

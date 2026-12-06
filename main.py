@@ -365,18 +365,6 @@ class RequestReviewFilter(CustomFilter):
                 and raw.get("message_type") == "private"
                 and parse_decision(event.get_message_str()) is not None)
 
-_FORMAT_EXAMPLE = (
-    "格式示例：\n"
-    "战队: a队 VS b队\n"
-    "时间: 2026.08.01\n"
-    "规则: 2/3【KOF】\n"
-    "地点: 群号\n"
-    "------第一轮------\n"
-    "云玩家  2:1  复读机\n"
-    "萌新  2:1  鸽子"
-)
-
-
 _HELP_HINT = "\n还想看点别的就发：/帮助 喵～"
 # 未绑定战队 / 非群聊 的统一提示（全插件共用，避免同一种情况出现多套说法）
 _NEED_GROUP = "⚠️ 这个要在群里用喵。"
@@ -489,7 +477,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.40.11")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.40.12")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -2591,9 +2579,7 @@ class BattleReportPlugin(Star):
         with timing.measure("parse"):
             result = _parse_chunk(chunk)
         if result.errors or result.report is None:
-            hint = _FORMAT_EXAMPLE
-            if from_reply:
-                hint = "请用 /发送 粘贴完整战报重试喵。\n\n" + hint
+            hint = "请用 /发送 粘贴完整战报重试喵。" if from_reply else ""
             return _ReportSubmissionFailure("格式错误", "\n".join(result.errors), hint)
 
         report = result.report

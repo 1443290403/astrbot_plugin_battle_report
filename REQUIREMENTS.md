@@ -1,6 +1,6 @@
 # 战队对战战报插件 —— 需求文档（REQUIREMENTS.md）
 
-> 对应版本：`1.40.11`｜数据库 `SCHEMA_VERSION = 22`｜空队列入队与战报比分校验：2026-12-06
+> 对应版本：`1.40.12`｜数据库 `SCHEMA_VERSION = 22`｜简化战报提交失败回执：2026-12-06
 > 代码基准：本目录（`battle-report/`）当前工作区
 
 ---
@@ -438,6 +438,8 @@ v1.36.4 起，`stats.compute_trend_points` 从查询范围内每月首个有友�
 ### M-10 平台消息收发（QQ 适配器口径）
 
 **战报提交失败回执（v1.40.6）。** 自动提交与 `/发送` 共享失败回执格式。逐份业务失败返回原因、可选详情和提示，由 `_ReportSubmissionFailure.receipt` 从对应批次原文生成回执。SnowLuma 多份回执按最多 100 个节点转发。
+
+v1.40.12 移除格式错误回执中的通用战报示例。回执包含具体解析错误、引用提交时可用的重试提示和已取得的战报原文。
 
 **动态处理器身份（v1.29.5）：** AstrBot StarManager在构造插件后用partial(raw_handler, instance)绑定回调，initialize又将round_cmd的显示名改为/第N轮。partial没有__name__，不得因此把动态处理器当未知入口移出activated_handlers。platform_policy.handler_command优先读取handler_full_name中精确匹配handler_module_path前缀的原函数名；缺完整元数据时解包partial及__wrapped__，用seen防循环，再兜底原handler_name。不能通过显示名或消息文本放行任意处理器，原平台配置仍是授权来源。构造期过滤与运行期路由共用同一身份解析；重载时过滤器指向新实例。注册/显示名/包装的变化不影响指令权限键第N轮。
 

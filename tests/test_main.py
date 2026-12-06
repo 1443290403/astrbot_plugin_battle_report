@@ -1777,6 +1777,7 @@ def test_report_with_missing_score_colon_is_rejected_before_write(auto_report_se
 
     response, = asyncio.run(collect(handler(make_event(prefix + malformed))))
     assert '第 7 行：比分缺少冒号，请将 02 改为 0:2' in response
+    assert '格式示例' not in response
     assert response.endswith('📄 战报原文：\n' + malformed)
     obj.db.insert_report.assert_not_awaited()
 
@@ -2017,6 +2018,7 @@ def test_batch_submission_reports_number_reason_and_exact_failed_text_in_order(a
     assert len(failures) == 3
     for number, (receipt, reason, original) in enumerate(zip(failures, ('重复提交', '格式错误', '入库失败'), originals), 1):
         assert f'第 {number} 份战报提交失败' in receipt and f'失败原因：{reason}' in receipt
+        assert '格式示例' not in receipt
         assert receipt.endswith('📄 战报原文：\n' + original)
     assert 'ID 27' in failures[0] and 'internal detail' not in failures[2]
     assert obj.db.insert_report.await_count == 3
@@ -2066,6 +2068,13 @@ def test_reference_duplicate_echoes_retrieved_report_and_unreadable_reference_ex
     response, = asyncio.run(collect(obj.submit_report(ev)))
     assert '失败原因：重复提交' in response and response.endswith('📄 战报原文：\n' + text)
     obj.db.insert_report.reset_mock()
+
+    malformed = text.replace('2026.08.01', '2026.13.01')
+    ev.bot.call_action.return_value = {'message': [{'type': 'text', 'data': {'text': malformed}}]}
+    response, = asyncio.run(collect(obj.submit_report(ev)))
+    assert '失败原因：格式错误' in response and '请用 /发送 粘贴完整战报重试' in response
+    assert '格式示例' not in response and response.endswith('📄 战报原文：\n' + malformed)
+
     ev.bot.call_action.side_effect = OSError('reference unavailable')
     response, = asyncio.run(collect(obj.submit_report(ev)))
     assert '失败原因：引用中未能读取到战报' in response and '战报原文' not in response
