@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.40.18-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.41.0-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -517,11 +517,11 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.40.18 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.40.18.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.41.0 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.41.0.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
-3. 填写 MySQL 配置及自己的 `super_admin` QQ，插件会自动迁移到数据库 v22
+3. 填写 MySQL 配置及自己的 `super_admin` QQ，插件会自动迁移到数据库 v23
 4. 超管用 `/设置战队管理员 a队 123456789` 指定战队管理员（也可私聊发授权命令）
 5. 超管或该战队管理员在目标群用 `/绑定战队 a队` 绑定战队
 6. 超管或该战队管理员按用途执行 `/群聊属性 友谊群`、`/群聊属性 战报群` 或 `/群聊属性 主群`
@@ -565,6 +565,11 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.41.0
+
+- WebUI「队员管理」新增「同步官机 OpenID」。按当前战队核对 SnowLuma 的群和成员，导入同一 AstrBot 中「QQ 官机增强」已确认的配对，显示已有绑定、冲突和查询失败。
+- 官机群可沿用已配对 QQ 群的战队设置，等车面板可识别同步过的角色。队伍及队员列表分别显示群和成员的 OpenID 及 AppID。
 
 ### v1.40.18
 
@@ -1205,7 +1210,9 @@ v1.31.0 验证：1378项默认回归通过、7项跳过；隔离MySQL8.4的76项
 v1.31.1 验证：1388项默认回归通过、7项跳过；隔离MySQL8.4的76项检查通过，含管理员QQ去重查询和撤销。使用真实AstrBot v4.27.3 SDK、兼容层及鉴权代码验证独立入口与原Pages中的自动账号同步、初始密码查看／清除、初始密码登录、重置／启停、QQ码、改密、跨队拒绝、撤权清数据、复制／下载／模拟发送及390px。无生产数据库或真实QQ消息，schema21不变。
 
 
-WebUI“队伍管理／队员管理”仅向使用原 **AstrBot 管理员**账号登录的用户开放，原后台 Pages 与独立入口均支持。队伍列表包括仅设置管理员或仅有角色的战队；绑定群信息只读，群设置继续使用原指令。队员属于角色，一名角色可关联多个参赛ID；网页仅绑定本队已有ID，不能将别队角色设为所属人。管理员名单、角色资料或ID归属在编辑期间变化时，需刷新后重试。
+WebUI“队伍管理／队员管理”仅向使用原 **AstrBot 管理员**账号登录的用户开放，原后台 Pages 与独立入口均支持。队伍列表包括仅设置管理员或仅有角色的战队；群设置继续使用原指令。队员属于角色，一名角色可关联多个参赛ID；网页仅绑定本队已有ID。管理员名单、角色资料或ID归属在编辑期间变化时，需刷新后重试。
+
+在同一个 AstrBot 启用「QQ 官机增强」，先在增强插件中配对群、确认成员映射，再到战报 WebUI「队员管理」选择战队并点击「同步官机 OpenID」。同步覆盖选中战队在 SnowLuma 可见的已绑定 QQ 群，以及这些已配对群中 QQ 号匹配到的现有角色。每个官机的 OpenID 按 AppID 独立保存。重复同步会统计已有绑定，遇到冲突会保留原绑定。同步群 OpenID 后，已有的官机群战队设置优先，配对 QQ 群的禁用状态同样生效。
 
 
 v1.32.0 验证：1414项默认回归通过、11项跳过；隔离MySQL8.4的80项检查通过。真实AstrBot v4.27.3 SDK／桥接及鉴权代码下，独立入口与原Pages验证管理Tab显隐、队伍分页搜索及多管理员、队员新增／改名／QQ编辑、保留空格的ID绑定／解绑／确认转绑、角色资料安全文本展示、手机390px和返回原战报；战队密码／QQ码及核心API边界回归保留。数据库验证本队范围、名单／资料／归属旧值检查、并发冲突和QQ变更关联的原子回滚；未发送真实QQ消息、未使用生产数据库。

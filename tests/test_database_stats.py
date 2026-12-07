@@ -145,6 +145,39 @@ def _with_db(coro_factory):
     return asyncio.run(run())
 
 
+def test_official_import_is_scoped_to_appid_and_preserves_existing_links():
+    async def run(db):
+        await db.set_group_home('12345', 'KC')
+        await db.set_group_home('67890', 'ATS')
+        role = int(await db.save_webui_member('KC', '红莲', '20001'))
+        other = int(await db.save_webui_member('KC', '白鹭', '20002'))
+        groups = [('101', 'GroupA', '12345'), ('202', 'GroupA', '12345')]
+        roles = [('101', 'MemberA', role, '20001')]
+        owners = {row['qq_id']: row['id'] for row in await db.get_official_sync_roles('KC')}
+        assert owners == {'20001': role, '20002': other}
+        added = await db.import_official_bindings('KC', groups, roles)
+        assert added['groups']['added'] == 2 and added['roles']['added'] == 1
+        same = await db.import_official_bindings('KC', groups, roles)
+        assert same['groups']['existing'] == 2 and same['roles']['existing'] == 1
+        conflict = await db.import_official_bindings('KC', [('101', 'GroupB', '12345')],
+                                                     [('101', 'MemberA', other, '20002'), ('101', 'MemberB', role, '20001')])
+        assert conflict['groups']['conflicts'] == 1 and conflict['roles']['conflicts'] == 2
+        assert await db.get_official_group_qq('101', 'GroupA') == '12345'
+        assert await db.get_official_group_qq('202', 'GroupA') == '12345'
+        assert await db.get_official_group_qq('101', 'groupa') is None
+        assert (await db.get_official_identity('101', 'MemberA'))['user_id'] == role
+        assert await db.get_official_identity('202', 'MemberA') is None
+        records = (await db.get_webui_members('KC', '', 0, 30))['records']
+        assert records[0]['official_ids'] == [{'appid': '101', 'openid': 'MemberA'}]
+        teams = (await db.get_webui_teams('KC', 0, 30))['records']
+        assert teams[0]['groups'][0]['official_ids'] == [{'appid': a, 'openid': 'GroupA'} for a in ('101', '202')]
+        with pytest.raises(ValueError, match='战队归属已变化'):
+            await db.import_official_bindings('KC', [('303', 'GroupA', '12345'), ('303', 'GroupB', '67890')], [])
+        assert await db.get_official_group_qq('303', 'GroupA') is None
+
+    _with_db(run)
+
+
 def test_player_ranking():
     async def ops(db):
         mid = await _ins(db)

@@ -456,6 +456,7 @@ class ComparisonWebUI:
                      ('management/superpre', self.superpre_status, ['GET']),
                      ('management/teams',self.management_teams,['GET']),('management/teams',self.management_team_save,['POST']),
                      ('management/members',self.management_members,['GET']),('management/members',self.management_member_save,['POST']),
+                     ('management/official-sync', self.management_official_sync, ['POST']),
                      ('management/players',self.management_players,['GET']),('management/players',self.management_player_save,['POST'])]
 
     def register(self):
@@ -803,6 +804,7 @@ class ComparisonWebUI:
     async def management_team_save(self):return await self.respond(self.management.team_save)
     async def management_members(self):return await self.respond(self.management.members)
     async def management_member_save(self):return await self.respond(self.management.member_save)
+    async def management_official_sync(self):return await self.respond(self.management.official_sync)
     async def management_players(self):return await self.respond(self.management.players)
     async def management_player_save(self):return await self.respond(self.management.player_save)
 

@@ -372,6 +372,55 @@ def test_local_report_sent_status_filter_is_validated_and_team_scoped(site):
     asyncio.run(run())
 
 
+def test_official_sync_webui_requires_master_and_imports_snowluma_matches(site):
+    api = SimpleNamespace(
+        list_official_bots=AsyncMock(return_value=[SimpleNamespace(appid='101', platform_id='official-101', online=True),
+                                                 SimpleNamespace(appid='202', online=False)]),
+        resolve_appid=AsyncMock(side_effect={'official-101': '101'}.get),
+        resolve_group_openid=AsyncMock(side_effect=lambda _, group: {'10001': 'GroupA', '10002': 'GroupB'}.get(group)),
+        resolve_group_qq=AsyncMock(side_effect=lambda _, oid: {'GroupA': '10001', 'GroupB': '10002'}.get(oid)),
+        resolve_openid=AsyncMock(side_effect=lambda _, qq: 'UserA' if qq == '20001' else None),
+    )
+    star = SimpleNamespace(activated=True, star_cls=SimpleNamespace(public_api=api))
+    site.ui.plugin.context.get_registered_star = {'astrbot_plugin_qq_official_plus': star}.get
+    site.db.get_all_groups = AsyncMock(return_value=[{'group_id': g} for g in ('10001', '10002', '10003', '10004')])
+    site.db.get_official_sync_roles = AsyncMock(return_value=[{'id': i, 'qq_id': str(20000 + i)} for i in (1, 2, 3)])
+    site.db.import_official_bindings = AsyncMock(return_value={})
+
+    async def action(name, **params):
+        assert params['self_id'] == 10000001
+        if name == 'get_group_list':
+            return {'status': 'ok', 'data': [{'group_id': g} for g in (10001, 10002, 10003)]}
+        assert name == 'get_group_member_list'
+        if params['group_id'] == 10002:
+            return {'status': 'failed', 'retcode': 100}
+        assert params['group_id'] == 10001
+        return [{'user_id': 20001}, {'user_id': '20002'}, {'user_id': 20009}]
+
+    async def run():
+        site.bot.call_action = action
+        path = 'comparison/management/official-sync'
+        master_path = '/api/plug/astrbot_plugin_battle_report/' + path
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=site.app), base_url='https://test') as client:
+            assert (await client.post(master_path, json={'team': 'a队'})).status_code == 401
+            token = await team_login(site, client)
+            response = await client.post('/battle-report/api/' + path, headers={'Authorization': 'Bearer ' + token},
+                                         json={'team': 'a队'})
+            assert response.status_code == 403
+            api.list_official_bots.assert_not_awaited()
+            response = await client.post(master_path, headers={'Authorization': 'Bearer test-master'},
+                                         json={'team': ' a队 ', 'openid': 'client-supplied'})
+            assert response.status_code == 200, response.text
+            site.db.import_official_bindings.assert_awaited_once_with(
+                'A队', [('101', 'GroupA', '10001'), ('101', 'GroupB', '10002')], [('101', 'UserA', 1, '20001')],
+            )
+            api.resolve_appid.assert_awaited_once_with('official-101')
+            assert response.json() == dict(team='A队', unpaired=1, unmatched=1, inaccessible_groups=1,
+                                           member_errors=['10002'], connection_errors=0)
+        await site.close()
+    asyncio.run(run())
+
+
 def test_export_status_requires_current_team_authorization_or_dashboard_admin(site):
     async def run():
         team_path = '/battle-report/api/comparison/local-reports/export-status'

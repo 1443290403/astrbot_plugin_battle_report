@@ -140,7 +140,7 @@ def event(text='', group='100', admin=False, messages=None):
 
 def plugin(mod, tmp_path):
     obj = object.__new__(mod.BattleReportPlugin)
-    obj.context = SimpleNamespace(platform_manager=SimpleNamespace(platform_insts=[]))
+    obj.context = SimpleNamespace(platform_manager=SimpleNamespace(platform_insts=[]), get_platform_inst=lambda _: None)
     obj.config = {'min_duels': 1}
     obj.data_dir = tmp_path
     obj.db_ready = True
@@ -149,6 +149,7 @@ def plugin(mod, tmp_path):
     obj._recent_drafts = mod.defaultdict(mod._RecentDrafts)
     obj.db = SimpleNamespace(
         get_group_ban=AsyncMock(return_value=False),
+        get_official_group_qq=AsyncMock(return_value=None),
         get_group_home=AsyncMock(return_value='KC'),
         get_group_chat_type=AsyncMock(return_value='战报群'),
         get_group_chat_type_setting=AsyncMock(return_value='战报群'),
@@ -3407,6 +3408,24 @@ def official_waiting(plugin_module, tmp_path):
     return obj, ev, api, platform
 
 
+def test_official_group_uses_paired_qq_group_settings_and_ban(official_waiting):
+    obj, ev, _, _ = official_waiting
+    obj.db.get_group_home.side_effect = {'group-openid': None, '12345': 'KC'}.get
+    obj.db.get_group_chat_type_setting.side_effect = {'group-openid': None, '12345': '主群'}.get
+    obj.db.get_official_group_qq.return_value = '12345'
+
+    async def run():
+        assert await obj._require_home(ev) == (None, 'KC')
+        assert await obj._get_group_settings('group-openid', 'app-A') == ('KC', '主群')
+        assert await obj._get_group_settings('group-openid') == (None, None)
+        obj.db.get_group_ban.side_effect = lambda group: group == '12345'
+        error, home = await obj._require_home(ev)
+        assert '禁用' in error and home is None
+        obj.db.get_official_group_qq.assert_awaited_with('app-A', 'group-openid')
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize('platform,expected', [('qq_official', True), ('qq_official_webhook', True), ('aiocqhttp', True), ('webchat', True)])
 def test_waiting_filter_handles_official_commands_and_silent_onebot_guard(plugin_module, platform, expected):
     ev = event('/等车')
@@ -4350,7 +4369,7 @@ def test_comparison_page_registers_on_constructor_and_stops_before_database(plug
     monkeypatch.setattr(plugin_module,'StarTools',SimpleNamespace(get_data_dir=lambda:tmp_path))
     context=SimpleNamespace(register_web_api=lambda *entry:routes.append(entry),registered_web_apis=routes)
     obj=plugin_module.BattleReportPlugin(context,{})
-    assert obj._comparison_webui is not None and len(routes)==29
+    assert obj._comparison_webui is not None and len(routes)==30
     assert all(r[0].startswith('/astrbot_plugin_battle_report/comparison/') for r in routes)
     assert obj.db is None and not obj.db_ready
     obj.db=SimpleNamespace(close=AsyncMock())

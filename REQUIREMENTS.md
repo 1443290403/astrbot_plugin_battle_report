@@ -1,6 +1,6 @@
 # 战队对战战报插件 —— 需求文档（REQUIREMENTS.md）
 
-> 对应版本：`1.40.18`｜数据库 `SCHEMA_VERSION = 22`｜维多利亚图表边框：2026-12-07
+> 对应版本：`1.41.0`｜数据库 `SCHEMA_VERSION = 23`｜跨平台 OpenID 同步：2026-12-07
 > 代码基准：本目录（`battle-report/`）当前工作区
 
 ---
@@ -155,6 +155,7 @@ main.py                    命令入口 / 权限 / 平台消息收发 / 编排
 | **users** | `id`, `home_team`, `name`, `qq_id`, `created_at` | 角色。`UNIQUE(home_team, name)` |
 | **official_user_accounts** | appid、openid、user_id、qq_id、created_at | 已验证的官方身份；原用户外键，AppID 内 OpenID/QQ 各唯一 |
 | **official_link_requests** | token_hash、home_team、appid、openid、user_id、owner_qq、expires_at、created_at | 10分钟一次性确认请求，只存码的哈希 |
+| **official_group_accounts** | appid、openid、group_id、created_at | 已配对的官机群和数字 QQ 群，AppID 内 OpenID、QQ群号各唯一，读取时验证群仍有战队设置 |
 | **player_ids** | `id`, `home_team`, `player_name`, `user_id`, `created_at` | 参赛ID池 + 绑定。`user_id` NULL = 未绑定。`UNIQUE(home_team, player_name)` |
 | **settlements** | `id`, `home_team`, `month`, `player_name`, `rank_no`, `total_points`, `bonus`, `created_at` | 月度结算结果（见 §5-M14）。`month` 为 `'YYYY-MM'`；`player_name` 是**解析后的展示名**（M-03 口径，与 `get_player_ranking` 的 `player` 同源）；`UNIQUE(home_team, month, player_name)` 让重结算可以直接覆盖 |
 | **cloud_battle_reports** | `cloud_id` BIGINT UNSIGNED 主键、`team_a/team_b`、`match_time/publish_date`、`winner_site/loser_site`、`publisher`、`query_team`、`source_url`、`body`、`parsed_json`、`content_hash`、`created_at/last_seen_at` | 网站 ID 全局唯一；独立归档云端原文及解析快照，重复 ID 更新，不进入本地 matches/duels 或统计 |
@@ -225,6 +226,8 @@ main.py                    命令入口 / 权限 / 平台消息收发 / 编排
 > ⚠️ 新增命令若需要战队，只能用 `_require_home()`；**不要再引入任何形式的配置兜底** —— 那会让未绑定群的数据挂到别的战队名下。
 
 **绑定后回填：** `/绑定战队` 会调 `backfill_group_home()`，把该群 `home_team = ''` 的旧战报补上。**只补空值**，不会改已有归属。
+
+**官机群配对（F-54）：** 已同步的 `(AppID, group_openid)` 可以读取配对 QQ 群的战队及群属性。官机群单独设置战队时，读取该官机群的设置。任一端群被禁用时拦截官机群功能。战报、排表和撤回仍以原事件的 `group_id` 隔离，呼叫全体继续使用显式的连接及目标账号配置。
 
 **SQL 侧约定：** 几乎每条聚合 SQL 都带 `m.home_team = %s`。新增查询漏了它 → 跨战队串数据。
 
@@ -918,6 +921,7 @@ year = now.year - 1 if month > now.month else now.year
 | **F-46** | 本地战报 Tab／勾选发送到 QQ | get_webui_local_reports / QQReportDispatch | 移除顶部介绍标题区并直接呈现功能Tab；本地默认首Tab、全部/友谊/踢馆分页、列表全文/直接复制、全宽等高/稳定滚动条、查询战队胜负筛选及容器外侧分页/滚动页码直跳、混合跨页勾选；自定义QQ或目标队指定管理员、预览确认、OneBot私聊合并转发、逐包回执/停止/受限重试 | M-01、M-02、M-09、M-10 | 本地 SELECT；report_dispatches 原子JSON；不改变 export_sent |
 | **F-47** | 自动独立战报管理入口 | standalone_web / scripts/export_report_webui.py / webui_standalone | 现有后台端口自动挂载/battle-report/，冷启／热安装／停用清理；原账号及2FA、401不重放；可选静态导出／Nginx | M-09、F-44、F-45、F-46 | 不新增端口／配置／账号；只公开6个静态资源 |
 | **F-52** | 原生呼叫回调按钮及群映射 | QueueCallbackHooks / _queue_call_all_callback / mapped_group | type1不发送指令或@，可信SDK接入、按显式双端群映射、一次互动回应、目标账号及权限复核，与手动命令共享冷却和新面板隐藏 | M-10、F-39、F-42、F-43 | 新配置official_queue_call_all_routes；复用OneBot JSONv1与官方JSONv2，无SQL迁移 |
+| **F-54** | WebUI 同步官机 OpenID | `WebManagement.official_sync` / `sync_official_mappings` / `import_official_bindings` | 仅 AstrBot 后台管理员可对当前战队操作。通过 SnowLuma 群列表和群成员核对数字群号及 QQ，调用增强插件当前实例公开 API，仅读取已配对群及已确认成员。按 AppID 导入群和现有角色，事务重查归属，重复导入幂等，冲突保留原绑定 | M-02、M-03、M-10、F-49 | v23 新增 `official_group_accounts`，角色继续使用 `official_user_accounts` |
 | **F-53** | `/更新先行包 [官网补丁链接]`、`/下载先行包`、后台「先行包」 | `update_superpre` / `download_superpre` / `SuperPrePackages` / `superpre_status` | OneBot 超管启动更新后从萌卡 CDN 流式拉取 `.ypk` 并校验发布缓存，后台管理员可查看进度。群内请求先发回执，再核对已发或待确认的当前补丁。文件仍在时提示查看，已删除时重新上传，查询失败时提示重试。分块传到 SnowLuma 并收到群文件回执后记为已发 | M-01、M-03、M-09、M-10、F-42 | `superpre/state.json` 与按 SHA-256 命名的补丁缓存，进度只存内存 |
 | **F-51** | 每日友谊胜场检查和日期更正 | friendly_audit / get_daily_friendly_counts / get_daily_friendly_reports / move_daily_friendly_report / ComparisonWebUI | 默认北京时间本月，按日期与对手统计双方各最多 3 胜。明细展示更正后的正文，按需查看提交原文。改期前检查目标日期双方预计胜场，保存时重新校验 | M-02、M-07、M-09、M-12、F-47、F-48 | 本地友谊 matches 比赛日期和指纹在同一事务更新 |
 | **F-50** | 一周会话与HTTPS访问 | WebAccounts / StandaloneFrontend / setup_report_https | 战队7天摘要会话跨重启恢复／持久撤销、管理员原Cookie及登录类型恢复、公网TLS保护、仅IP证书／代理配置生成 | M-10、F-47、F-48 | 原子JSON会话摘要；可选主机证书与Nginx配置，无schema变更 |
@@ -1133,6 +1137,7 @@ year = now.year - 1 if month > now.month else now.year
 | 你要做的事 | 必须同步修改 | 容易漏的点 |
 |---|---|---|
 | **改跨平台身份** | ① 两张关联表、唯一键与确认事务/原 QQ 撤销 ② _identity_qq 的 AppID 隔离和无身份拒绝 ③ _is_super_admin 异步调用全链、team_admin 与 own-ID/改名/我的战绩 ④ 等车资料优先已验证身份 ⑤ 确认/撤销的平台限制、哈希/过期/重放、同名与首次设置回归、帮助及文档 | 不能用公开角色名或旧 JSON 别名授权，不能覆盖 users.qq_id；原 QQ 权限实时判断，不能丢掉或扩大原授权 |
+| **改官机 OpenID 同步** | ① 核心 WebUI 管理员鉴权及选中战队 ② 增强插件公开 API 的 AppID 作用域、SnowLuma 群号和 QQ 核验 ③ 绑定事务、同 QQ 多角色的冲突校验和重复同步 ④ 已配对群设置读取与群禁用检查 ⑤ WebUI 回执、两处列表和安装文档 | 保留原身份关联、原角色和 QQ 归属，候选映射须先确认，呼叫全体沿用显式群映射 |
 | **改平台指令权限** | ① platform_policy 指令目录/别名/动作映射、可编辑协议默认及连接覆盖优先级 ② 构造期前置过滤与运行期防御过滤、队列及AI工具同权限 ③ schema 模板/选项与 README/本表/使用指南 ④ 多实例、参数异常、默认行为及真实框架分发验证 | 不绕过原角色/群权限，不改第三方处理器，不把连接ID当QQ号；新增指令同步目录 |
 | **改每日友谊胜场检查** | ① 主体战队跨群统计有效本地友谊整场 ② 汇总、明细和日期接口校验当前战队权限 ③ 原文展示、目标日双向胜场预览和保存时重查 ④ 日期和指纹同事务、更新后刷新汇总及明细 ⑤ 逻辑、鉴权、隔离 MySQL、SDK 浏览器和文档 | 双方各最多 3 胜。保存只允许改有效友谊战报的日期，提交原文保留，导出采用有效日期 |
 | **改网页队伍／队员管理** | ① require_master先于参数与DB、两种战队会话／匿名拒绝 ② 角色／ID本队范围与原身份锁、冲突／旧值核验／原子回滚、QQ变更撤销角色官方关联 ③ 名单自动建号与部分成功 ④ 管理Tab显隐、分页搜索／空状态／移动端／切身份清数据、Pages与独立入口 ⑤ 隔离MySQL、API与实际SDK浏览器、README／指南 | 不将前端hidden当授权，不新增跨队认领或改历史战报；不自动建造参赛ID |
@@ -1462,6 +1467,8 @@ WHERE d.score_a = 0 AND d.score_b = 0 AND m.winner <> ''
 新增配置（v1.35.0）：`platform_command_defaults`（object：qq_official / aiocqhttp / other，各含mode与allowed_commands）。已有`platform_command_profiles`仅作连接专属覆盖，模板/目录保持同步；官方默认不含呼叫全体，OneBot默认含该项。其他配置与schema21不变。
 
 ## 12. 测试地图
+
+官机 OpenID 同步覆盖 WebUI 管理员鉴权、SnowLuma 群及群员名单筛选、未配对/读取失败的回执、隔离 MySQL 上的 AppID 边界及幂等写入、冲突保留和事务回滚，以及官机群继承 QQ 群设置与禁用。
 
 | 测试文件 | 覆盖 |
 |---|---|

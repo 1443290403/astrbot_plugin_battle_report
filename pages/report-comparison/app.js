@@ -633,6 +633,7 @@ function activateView(next) {
     $('management-title').textContent=view==='teams'?'队伍管理':'队员管理';
     $('management-description').textContent=view==='teams'?'查看战队资料与绑定群，设置多名管理员。':'按战队管理角色、QQ号及已有参赛ID。';
     $('management-team-label').hidden=view!=='members';
+    $('management-official-sync').hidden=view!=='members';
     $('management-keyword').placeholder=view==='teams'?'搜索战队名':'搜索角色、QQ或参赛ID';
     $('management-add').textContent=view==='teams'?'设置管理员':'新增队员';
     if(view==='members' && !$('management-team').value)$('management-team').value=$('team').value;
@@ -1024,6 +1025,9 @@ $('account-reset').addEventListener('submit',async event=>{
 });
 function managementNotice(text='',id='management-notice'){$(id).textContent=text;$(id).hidden=!text;}
 function managementButton(label,handler){const button=node('button',label,'secondary');button.type='button';button.addEventListener('click',handler);return button;}
+function appendOfficialIds(container, label, ids){
+  for(const {appid,openid} of ids || [])container.append(node('p',`${label} ${openid}（AppID ${appid}）`,'hint'));
+}
 async function loadManagement(){
   if(pageRole!=='master' || !['teams','members'].includes(view))return;
   const version=++managementSequence,selected=view;
@@ -1042,12 +1046,16 @@ async function loadManagement(){
       if(view==='teams'){
         body.append(node('h3',row.team),node('p',`管理员：${row.admins.join('、') || '未设置'}`),node('p',`${row.member_count} 名角色 · ${row.player_count} 个参赛ID`,'hint'));
         const groups=node('div',null,'management-tags');
-        for(const group of row.groups)groups.append(node('span',`${group.group_id} · ${group.chat_type || '未设用途'}${group.banned?' · 已禁用':''}`,'management-tag'));
+        for(const group of row.groups){
+          const tag=node('div',`${group.group_id} · ${group.chat_type || '未设用途'}${group.banned?' · 已禁用':''}`,'management-tag');
+          appendOfficialIds(tag,'群 OpenID',group.official_ids);groups.append(tag);
+        }
         if(!row.groups.length)groups.append(node('span','暂无绑定群','hint'));body.append(groups);
         actions.append(managementButton('设置管理员',()=>openAdmin(row)),managementButton('管理队员',()=>{$('management-team').value=row.team;activateView('members');}));
         if(!Array.from($('management-teams').options).some(o=>o.value===row.team)){const option=node('option');option.value=row.team;$('management-teams').append(option);}
       }else{
         body.append(node('h3',row.name),node('p',`QQ：${row.qq_id || '未绑定'}`,'hint'));
+        appendOfficialIds(body,'成员 OpenID',row.official_ids);
         const ids=node('div',null,'management-tags');for(const player of row.players)ids.append(node('span',player,'management-tag'));
         if(!row.players.length)ids.append(node('span','暂无参赛ID','hint'));body.append(ids);
         actions.append(managementButton('编辑队员',()=>openMember({...row,team})),managementButton('管理ID',()=>openPlayers({...row,team})));
@@ -1062,6 +1070,30 @@ async function loadManagement(){
   finally{if(version===managementSequence){$('management-records').inert=false;$('management-records').setAttribute('aria-busy','false');$('management-refresh').disabled=false;}}
 }
 $('management-search').addEventListener('submit',event=>{event.preventDefault();managementOffset=0;loadManagement();});
+$('management-official-sync').addEventListener('click',async()=>{
+  const button=$('management-official-sync');
+  if(pageRole!=='master' || view!=='members' || button.disabled)return;
+  const team=$('management-team').value.trim().toUpperCase();
+  if(!team){managementNotice('请先选择要同步的战队。');return;}
+  const epoch=managementEpoch;
+  const current=()=>epoch===managementEpoch && view==='members' && $('management-team').value.trim().toUpperCase()===team;
+  button.disabled=true;button.textContent='正在同步…';managementNotice(`正在核对 ${team} 的 QQ 群和角色…`);
+  try{
+    const data=await bridge.apiPost('comparison/management/official-sync',{team});
+    if(!current())return;
+    await loadManagement();
+    if(!current())return;
+    const summary=(label,counts)=>`${label}新增 ${counts.added}、已绑定 ${counts.existing}、冲突跳过 ${counts.conflicts}`;
+    const notes=[summary('群聊',data.groups),summary('角色',data.roles)];
+    if(data.unpaired)notes.push(`群配对缺失 ${data.unpaired} 项`);
+    if(data.unmatched)notes.push(`成员映射缺失或待确认 ${data.unmatched} 项`);
+    if(data.inaccessible_groups)notes.push(`${data.inaccessible_groups} 个群不在可用的 SnowLuma 群列表`);
+    if(data.member_errors.length)notes.push(`获取群员失败（${data.member_errors.join('、')}）`);
+    if(data.connection_errors)notes.push(`SnowLuma 群列表请求失败 ${data.connection_errors} 次`);
+    managementNotice(`${team} 同步完成。${notes.join('；')}。`);
+  }catch(error){if(current())managementNotice(error.message);}
+  finally{button.disabled=false;button.textContent='同步官机 OpenID';}
+});
 $('management-prev').addEventListener('click',()=>{if(managementOffset){managementOffset-=30;loadManagement();}});
 $('management-next').addEventListener('click',()=>{if(managementOffset+30<managementTotal){managementOffset+=30;loadManagement();}});
 $('management-add').addEventListener('click',()=>{if(pageRole!=='master')return;if(view==='teams')openAdmin();else if($('management-team').value.trim())openMember({team:$('management-team').value.trim()});else managementNotice('请先选择战队喵。');});

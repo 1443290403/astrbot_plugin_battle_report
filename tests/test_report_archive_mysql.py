@@ -287,7 +287,7 @@ def test_management_team_overview_includes_admin_and_role_only_teams_and_bound_g
         assert admin['admins']==['20000001','20000002'] and admin['member_count']==0
         role=(await db.get_webui_teams('角色',0,30))['records'][0]
         assert role['member_count']==role['player_count']==1
-        assert role['groups']==[dict(group_id='12345678',banned=True,chat_type='战报群')]
+        assert role['groups']==[dict(group_id='12345678',banned=True,chat_type='战报群',official_ids=[])]
         assert (await db.get_webui_teams("' OR 1=1 --",0,30))['total']==0
         assert (await db.get_webui_teams('%',0,30))['total']==0
         await db.set_team_admins('管理员队',['20000003'],expected=['20000002','20000001'])

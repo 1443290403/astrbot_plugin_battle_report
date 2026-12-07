@@ -1,9 +1,12 @@
 """Core-dashboard-only team and member management; team web sessions are never managers."""
+import asyncio
 import re
 
 try:
+    from .official_sync import sync_official_mappings
     from .report_site import ComparisonError
 except ImportError:
+    from official_sync import sync_official_mappings
     from report_site import ComparisonError
 
 
@@ -35,7 +38,9 @@ def qqs(value):
 
 
 class WebManagement:
-    def __init__(self, ui):self.ui=ui
+    def __init__(self, ui):
+        self.ui = ui
+        self.official_sync_lock = asyncio.Lock()
 
     def db(self):
         self.ui.require_master()
@@ -98,6 +103,18 @@ class WebManagement:
         try:uid=await db.save_webui_member(team,name,owner,user_id=uid,expected=expected)
         except ValueError as exc:raise ComparisonError(str(exc)) from exc
         return dict(updated=True,id=uid,message='队员资料已保存喵。')
+
+    async def official_sync(self, request):
+        db = self.db()
+        data = await self.payload(request)
+        team = text(data.get('team'), '战队名').upper()
+        if self.official_sync_lock.locked():
+            raise ComparisonError('OpenID 正在同步，请等本次操作完成。')
+        async with self.official_sync_lock:
+            try:
+                return await sync_official_mappings(self.ui.plugin.context, db, self.ui.dispatch, team, self.ui.log)
+            except ValueError as exc:
+                raise ComparisonError(str(exc)) from exc
 
     async def players(self, request):
         db=self.db();keyword,offset,limit=self.page(request)

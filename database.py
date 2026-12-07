@@ -35,7 +35,7 @@ except ImportError:  # 单元测试以顶层模块方式导入 database
     )
     from friendly_audit import friendly_date_projection, friendly_side
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 
 _DB_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
@@ -535,6 +535,16 @@ class Database:
                         group_id VARCHAR(64) PRIMARY KEY
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"""
                 )
+                await cur.execute(
+                    """CREATE TABLE IF NOT EXISTS official_group_accounts (
+                        appid VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                        openid VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                        group_id VARCHAR(64) NOT NULL,
+                        created_at BIGINT NOT NULL,
+                        PRIMARY KEY (appid, openid),
+                        UNIQUE KEY uk_official_group (appid, group_id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"""
+                )
                 if current < SCHEMA_VERSION:
                     await cur.execute("INSERT INTO schema_version (version) VALUES (%s)", (SCHEMA_VERSION,))
 
@@ -849,6 +859,13 @@ class Database:
         )
         return rows[0]["home_team"] if rows else None
 
+    async def get_official_group_qq(self, appid: str, openid: str) -> str | None:
+        rows = await self._query(
+            "SELECT a.group_id FROM official_group_accounts a JOIN group_home g ON g.group_id = a.group_id "
+            "WHERE a.appid = %s AND a.openid = %s", (appid, openid),
+        )
+        return rows[0]['group_id'] if rows else None
+
     async def set_group_chat_type(self, group_id: str, chat_type: str) -> None:
         """设置群属性，只接受友谊群、战报群或主群。"""
         chat_type = normalize_chat_type(chat_type)
@@ -959,13 +976,19 @@ class Database:
             FROM group_home g LEFT JOIN group_ban b ON b.group_id=g.group_id
             LEFT JOIN group_chat_type c ON c.group_id=g.group_id
             WHERE g.home_team IN ({slots}) ORDER BY g.group_id""",tuple(names))
+        official_groups = await self._query(f"""SELECT a.group_id,a.appid,a.openid FROM official_group_accounts a
+            JOIN group_home g ON g.group_id = a.group_id WHERE g.home_team IN ({slots}) ORDER BY a.appid""", tuple(names))
+        for group in groups:
+            group['official_ids'] = [dict(appid=a['appid'], openid=a['openid'])
+                                     for a in official_groups if a['group_id'] == group['group_id']]
         members=await self._query(f'SELECT home_team,COUNT(*) AS n FROM users WHERE home_team IN ({slots}) GROUP BY home_team',tuple(names))
         players=await self._query(f'SELECT home_team,COUNT(*) AS n FROM player_ids WHERE home_team IN ({slots}) GROUP BY home_team',tuple(names))
         def same(a,b):return a.casefold()==b.casefold()
         for row in rows:
             team=row['team']
             row['admins']=[a['qq_id'] for a in admins if same(a['home_team'],team)]
-            row['groups']=[dict(group_id=g['group_id'],banned=bool(g['banned']),chat_type=g['chat_type']) for g in groups if same(g['home_team'],team)]
+            row['groups']=[dict(group_id=g['group_id'],banned=bool(g['banned']),chat_type=g['chat_type'],
+                                official_ids=g['official_ids']) for g in groups if same(g['home_team'],team)]
             row['member_count']=sum(r['n'] for r in members if same(r['home_team'],team))
             row['player_count']=sum(r['n'] for r in players if same(r['home_team'],team))
         return dict(total=total,records=rows)
@@ -981,8 +1004,13 @@ class Database:
             slots=','.join(['%s']*len(rows))
             players=await self._query(f'SELECT user_id,player_name FROM player_ids WHERE home_team=%s AND user_id IN ({slots}) ORDER BY id',
                                      (home_team,*(r['id'] for r in rows)))
+            official_users = await self._query(f"""SELECT a.qq_id,a.appid,a.openid FROM official_user_accounts a
+                JOIN users u ON u.id = a.user_id AND u.qq_id = a.qq_id
+                WHERE a.qq_id IN ({slots}) ORDER BY a.appid""", tuple(row['qq_id'] for row in rows))
             for row in rows:
                 row['players']=[p['player_name'] for p in players if p['user_id']==row['id']]
+                row['official_ids'] = [dict(appid=a['appid'], openid=a['openid'])
+                                       for a in official_users if a['qq_id'] == row['qq_id']]
                 row['id']=str(row['id'])
         return dict(total=total,records=rows)
 
@@ -1144,6 +1172,55 @@ class Database:
                FROM official_user_accounts a JOIN users u ON u.id = a.user_id AND u.qq_id = a.qq_id
                WHERE a.appid = %s AND a.openid = %s""", (appid, openid))
         return rows[0] if rows else None
+
+    async def get_official_sync_roles(self, home_team: str) -> list[dict]:
+        return await self._query(
+            "SELECT MIN(id) AS id, qq_id FROM users WHERE home_team = %s AND qq_id <> '' "
+            "GROUP BY qq_id HAVING COUNT(*) = 1", (home_team,),
+        )
+
+    async def import_official_bindings(self, home_team, groups, users):
+        """Recheck SnowLuma ownership and insert the missing links in one transaction."""
+        counts = {key: dict(added=0, existing=0, conflicts=0) for key in ('groups', 'roles')}
+        if not groups and not users:
+            return counts
+        now = int(time.time())
+        async with self._identity_cursor(home_team) as cur:
+            for appid, openid, group_id in groups:
+                await cur.execute('SELECT group_id FROM group_home WHERE group_id = %s AND home_team = %s FOR UPDATE',
+                                  (group_id, home_team))
+                if not await cur.fetchone():
+                    # Group membership can change while SnowLuma's lists are being read.
+                    raise ValueError('群聊的战队归属已变化，请重新同步。')
+                await cur.execute("""SELECT openid, group_id FROM official_group_accounts
+                    WHERE appid = %s AND (openid = %s OR group_id = %s) FOR UPDATE""", (appid, openid, group_id))
+                found = await cur.fetchall()
+                if found:
+                    same = all(row['openid'] == openid and row['group_id'] == group_id for row in found)
+                    counts['groups']['existing' if same else 'conflicts'] += 1
+                    continue
+                await cur.execute('INSERT INTO official_group_accounts (appid, openid, group_id, created_at) '
+                                  'VALUES (%s, %s, %s, %s)', (appid, openid, group_id, now))
+                counts['groups']['added'] += 1
+
+            for appid, openid, user_id, qq in users:
+                await cur.execute('SELECT id FROM users WHERE home_team = %s AND qq_id = %s FOR UPDATE',
+                                  (home_team, qq))
+                owners = await cur.fetchall()
+                if len(owners) != 1 or owners[0]['id'] != user_id:
+                    counts['roles']['conflicts'] += 1
+                    continue
+                await cur.execute("""SELECT openid, qq_id FROM official_user_accounts
+                    WHERE appid = %s AND (openid = %s OR qq_id = %s) FOR UPDATE""", (appid, openid, qq))
+                found = await cur.fetchall()
+                if found:
+                    same = all(row['openid'] == openid and row['qq_id'] == qq for row in found)
+                    counts['roles']['existing' if same else 'conflicts'] += 1
+                    continue
+                await cur.execute('INSERT INTO official_user_accounts (appid, openid, user_id, qq_id, created_at) '
+                                  'VALUES (%s, %s, %s, %s, %s)', (appid, openid, user_id, qq, now))
+                counts['roles']['added'] += 1
+        return counts
 
     async def find_official_link_home(self, query: str) -> str:
         """未设置官方群战队时，仅为身份验证定位唯一原 QQ，不替群绑定战队。"""

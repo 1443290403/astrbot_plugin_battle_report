@@ -477,7 +477,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.40.18")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.41.0")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -837,7 +837,7 @@ class BattleReportPlugin(Star):
         if (platform is None or platform.meta().name not in QUEUE_PLATFORMS
                 or str(platform.appid) != appid):
             raise RuntimeError("原 QQ 官方机器人连接不可用")
-        if self._check_db() or await self.db.get_group_ban(group_id):
+        if self._check_db() or await self._is_group_banned(group_id, appid):
             raise RuntimeError("本群等车推送暂不可用")
         closed = self._call_all_closed(self._get_waiting_queues().clock()) if call_all or keyboard else None
         if call_all and closed:
@@ -866,7 +866,7 @@ class BattleReportPlugin(Star):
         return require_queue_receipt(result)
 
     async def _bind_waiting_id(self, scope, uid, query):
-        home = await self.db.get_group_home(scope[2])
+        home = await self._get_group_home(scope[2], scope[1])
         if not home:
             home = await self.db.find_official_link_home(query)
         result = await self.db.request_official_link(home, scope[1], uid, query)
@@ -879,7 +879,7 @@ class BattleReportPlugin(Star):
     async def _waiting_profile(self, scope, uid, binding):
         if self._check_db():
             return '', '暂不可用'
-        home = await self.db.get_group_home(scope[2])
+        home = await self._get_group_home(scope[2], scope[1])
         if not home:
             return '', '未绑定角色'
         identity = await self.db.get_official_identity(scope[1], uid)
@@ -1280,7 +1280,7 @@ class BattleReportPlugin(Star):
                 return True
         target_group = group_id or event.get_group_id()
         if target_group and self.db_ready and self.db:
-            home = await self.db.get_group_home(target_group)
+            home = await self._get_group_home(target_group, self._official_appid(event))
             if home and original_qq and await self.db.is_team_admin(home, original_qq):
                 return True
         try:
@@ -1645,7 +1645,7 @@ class BattleReportPlugin(Star):
         if not is_super and not await self._has_team_permission(event, team):
             yield event.plain_result(f"❌ 只有 {team} 的战队管理员才能绑定该战队喵，请超管先设置战队管理员。")
             return
-        old_home = await self.db.get_group_home(group_id)
+        old_home = await self._get_group_home(group_id, self._official_appid(event))
         if not is_super and old_home and old_home != team and not await self._has_team_permission(event, old_home):
             yield event.plain_result(f"❌ 本群属于 {old_home} 喵，重绑需要同时拥有原战队和目标战队的管理权限。")
             return
@@ -1671,7 +1671,7 @@ class BattleReportPlugin(Star):
         if not group_id:
             yield event.plain_result(_NEED_GROUP)
             return
-        home = await self.db.get_group_home(group_id)
+        home = await self._get_group_home(group_id, self._official_appid(event))
         if home:
             yield event.plain_result(f"🏠 本群战队：{home} 喵～")
         else:
@@ -1852,10 +1852,9 @@ class BattleReportPlugin(Star):
         if not group_id:
             yield event.plain_result(_NEED_GROUP)
             return
-        home = await self.db.get_group_home(group_id)
+        home, role = await self._get_group_settings(group_id, self._official_appid(event))
         if not is_super:
             if not home:
-                role = await self.db.get_group_chat_type_setting(group_id)
                 yield event.plain_result(help_guide.render_setup_guide(
                     home, role,
                 ))
@@ -1974,9 +1973,22 @@ class BattleReportPlugin(Star):
         """群被禁用时返回提示文案。"""
         group_id = event.get_group_id()
         if group_id and self.db_ready and self.db:
-            if await self.db.get_group_ban(group_id):
+            if await self._is_group_banned(group_id, self._official_appid(event)):
                 return "🚫 本群已经被管理员禁用插件功能了喵。"
         return None
+
+    async def _is_group_banned(self, group_id: str, appid: str | None) -> bool:
+        if await self.db.get_group_ban(group_id):
+            return True
+        linked = await self.db.get_official_group_qq(appid, group_id) if appid else None
+        return bool(linked and await self.db.get_group_ban(linked))
+
+    async def _get_group_home(self, group_id: str, appid: str | None) -> str | None:
+        home = await self.db.get_group_home(group_id)
+        if home or not appid:
+            return home
+        linked = await self.db.get_official_group_qq(appid, group_id)
+        return await self.db.get_group_home(linked) if linked else None
 
     async def _group_check(self, event) -> str | None:
         """组合检查：数据库就绪 + 群未被禁用。"""
@@ -1998,16 +2010,21 @@ class BattleReportPlugin(Star):
         group_id = event.get_group_id()
         if not group_id:
             return _NEED_GROUP, None
-        home, role = await self._get_group_settings(group_id)
+        home, role = await self._get_group_settings(group_id, self._official_appid(event))
         if not home or role is None:
             return help_guide.render_setup_guide(home, role), None
         return None, home
 
-    async def _get_group_settings(self, group_id: str) -> tuple[str | None, str | None]:
+    async def _get_group_settings(self, group_id: str, appid: str | None = None) -> tuple[str | None, str | None]:
         """明确配置与默认用途分开读取，默认友谊群不等于已经完成开通。"""
         home, role = await asyncio.gather(
             self.db.get_group_home(group_id), self.db.get_group_chat_type_setting(group_id),
         )
+        if not home and appid:
+            linked = await self.db.get_official_group_qq(appid, group_id)
+            if linked:
+                home, linked_role = await self._get_group_settings(linked)
+                role = role or linked_role
         return home, role
 
     @filter.command("我的ID", alias={"/我的ID"})
@@ -2495,7 +2512,7 @@ class BattleReportPlugin(Star):
                 err = await self._group_check(event)
             if not err:
                 with timing.measure("group_settings"):
-                    home_team, role = await self._get_group_settings(group_id)
+                    home_team, role = await self._get_group_settings(group_id, self._official_appid(event))
         except Exception:
             logger.exception("战报提交读取群设置失败")
             if not automatic:
@@ -3505,7 +3522,7 @@ class BattleReportPlugin(Star):
         home, role = None, None
         if group_id and settings_readable:
             try:
-                home, role = await self._get_group_settings(group_id)
+                home, role = await self._get_group_settings(group_id, self._official_appid(event))
             except Exception:
                 logger.exception("读取帮助群设置失败")
                 settings_readable = False
