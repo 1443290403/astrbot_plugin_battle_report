@@ -178,6 +178,24 @@ def test_official_import_is_scoped_to_appid_and_preserves_existing_links():
     _with_db(run)
 
 
+def test_official_queue_role_names_use_current_team_and_verified_account():
+    async def run(db):
+        original = int(await db.save_webui_member('KC', '红莲', '20001'))
+        cross_team = int(await db.save_webui_member('ATS', '另一队角色', '20001'))
+        await db.import_official_bindings('KC', [], [('101', 'MemberA', original, '20001')])
+        assert await db.get_official_role_names('KC', '101', {'MemberA', 'unknown'}) == {'MemberA': '红莲'}
+        assert await db.get_official_role_names('ATS', '101', {'MemberA'}) == {'MemberA': '另一队角色'}
+        assert await db.get_official_role_names('KC', '202', {'MemberA'}) == {}
+        await db.save_webui_member('ATS', '已更名', '20001', user_id=cross_team,
+                                   expected={'name': '另一队角色', 'qq_id': '20001'})
+        assert await db.get_official_role_names('ATS', '101', {'MemberA'}) == {'MemberA': '已更名'}
+        await db.revoke_official_links('20001')
+        assert await db.get_official_role_names('KC', '101', {'MemberA'}) == {}
+        assert await db.get_official_role_names('ATS', '101', {'MemberA'}) == {}
+
+    _with_db(run)
+
+
 def test_player_ranking():
     async def ops(db):
         mid = await _ins(db)

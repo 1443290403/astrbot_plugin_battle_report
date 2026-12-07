@@ -150,6 +150,7 @@ def plugin(mod, tmp_path):
     obj.db = SimpleNamespace(
         get_group_ban=AsyncMock(return_value=False),
         get_official_group_qq=AsyncMock(return_value=None),
+        get_official_role_names=AsyncMock(return_value={}),
         get_group_home=AsyncMock(return_value='KC'),
         get_group_chat_type=AsyncMock(return_value='战报群'),
         get_group_chat_type_setting=AsyncMock(return_value='战报群'),
@@ -4058,36 +4059,10 @@ def test_waiting_identity_request_preserves_spaces_and_does_not_claim_before_con
     obj.db.bind_player_to_user.assert_not_awaited()
 
 
-def test_waiting_win_rate_uses_same_team_current_beijing_month_and_excludes_draws(official_waiting, plugin_module, monkeypatch):
-    from datetime import datetime, timezone, timedelta
+def test_waiting_role_names_require_group_team(official_waiting):
     obj, _, _, _ = official_waiting
-    class Clock:
-        @staticmethod
-        def now(tz):
-            assert tz.utcoffset(None) == timedelta(hours=8)
-            return datetime(2026, 11, 1, 0, 1, tzinfo=timezone(timedelta(hours=8)))
-    monkeypatch.setattr(plugin_module, 'datetime', Clock)
-    obj.db.get_group_home.return_value = 'a队'
-    obj.db.resolve_role = AsyncMock(return_value=dict(user_name='云玩家', players=['示例 玩家', '萌新', '萌新']))
-    obj.db.get_player_record = AsyncMock(side_effect=[dict(wins=1, losses=0, draws=7), dict(wins=0, losses=1, draws=9)])
-    assert asyncio.run(obj._waiting_profile(('p', 'a', 'g'), 'u', dict(home_team='a队', query='云玩家'))) == ('云玩家', '50%')
-    assert [call.args for call in obj.db.get_player_record.await_args_list] == [
-        ('a队', '示例 玩家', '2026-11-01', '2026-11-30'), ('a队', '萌新', '2026-11-01', '2026-11-30')]
-    assert all(call.kwargs == dict(with_raid=False) for call in obj.db.get_player_record.await_args_list)
-
-
-def test_waiting_without_id_does_not_fabricate_a_zero_win_rate(official_waiting):
-    obj, _, _, _ = official_waiting
-    obj.db.get_group_home.return_value = 'a队'
-    obj.db.get_user_by_qq = AsyncMock(return_value=None)
-    assert asyncio.run(obj._waiting_profile(('p', 'app', 'g'), 'official-openid', None)) == ('', '未关联')
-    obj.db.get_user_by_qq.assert_not_awaited()
-
-
-def test_waiting_changed_team_does_not_reuse_old_stat_identity(official_waiting):
-    obj, _, _, _ = official_waiting
-    obj.db.get_group_home.return_value = 'b队'
-    assert asyncio.run(obj._waiting_profile(('p', 'app', 'g'), 'u', dict(home_team='a队', query='云玩家'))) == ('', '未绑定')
+    assert asyncio.run(obj._waiting_role_names(('p', 'app', 'g'), {'u'})) == {}
+    obj.db.get_official_role_names.assert_not_awaited()
 
 
 def test_waiting_timer_task_is_cancelled_before_plugin_database_closes(plugin_module, tmp_path, monkeypatch):
@@ -4191,13 +4166,23 @@ def test_official_group_binding_uses_inherited_original_super_admin(official_wai
     obj.db.set_group_home.assert_awaited_once_with('group-openid', 'A队')
 
 
-def test_waiting_verified_user_takes_priority_over_old_public_display_binding(official_waiting):
-    obj, _, _, _ = official_waiting
-    setup_linked_official(obj)
-    obj.db.get_player_record = AsyncMock(return_value=dict(wins=3, losses=1))
-    assert asyncio.run(obj._waiting_profile(('p', 'app-A', 'g'), 'member-openid',
-                       dict(home_team='a队', query='别人的公开角色'))) == ('云玩家', '75%')
-    obj.db.get_user_by_qq.assert_awaited_once_with('a队', '10001')
+def test_waiting_panel_prefers_verified_role_in_paired_group(official_waiting):
+    from urllib.parse import unquote
+
+    obj, ev, api, _ = official_waiting
+    obj.db.get_group_home.side_effect = {'12345': 'KC'}.get
+    obj.db.get_official_group_qq.return_value = '12345'
+    obj.db.get_official_role_names.return_value = {'member-openid': '战队角色'}
+    obj.db.get_player_record = AsyncMock()
+    ev.message_obj.raw_message.member = SimpleNamespace(card='原群名片')
+
+    asyncio.run(obj.official_queue_cmd(ev))
+
+    obj.db.get_official_role_names.assert_awaited_once_with('KC', 'app-A', {'member-openid'})
+    obj.db.get_player_record.assert_not_awaited()
+    body = unquote(api.post_group_message.await_args.kwargs['markdown']['content'])
+    assert 'text="@战队角色 " show="战队角色"' in body
+    assert '原群名片' not in body
 
 
 def test_original_qq_must_confirm_in_onebot_and_official_cannot_spoof_confirmation(official_waiting):
@@ -4330,7 +4315,8 @@ def test_official_waiting_uses_group_card_before_qq_nickname(official_waiting, h
     assert f'text="@{name} " show="{name}"' in text
     if has_card:
         assert 'QQ昵称' not in text
-    obj.db.get_group_home.assert_not_awaited()
+    obj.db.get_group_home.assert_awaited_once_with('group-openid')
+    obj.db.get_official_role_names.assert_not_awaited()
     obj.db.get_official_identity.assert_not_awaited()
 
 

@@ -12,7 +12,6 @@
 """
 
 import asyncio
-import calendar
 import csv
 import io
 import json
@@ -477,7 +476,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.41.0")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.41.1")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -812,7 +811,7 @@ class BattleReportPlugin(Star):
         if getattr(self, "_waiting_queues", None) is None:
             self._waiting_queues = WaitingQueues(
                 self.data_dir / "official_waiting_queues.json", self._send_waiting_message,
-                self._waiting_profile, self._bind_waiting_id,
+                self._waiting_role_names, self._bind_waiting_id,
                 proactive=bool(self.config.get("official_queue_proactive", True)), log=logger,
                 call_all_closed=self._call_all_closed)
         self._waiting_queues.proactive = bool(self.config.get("official_queue_proactive", True))
@@ -876,41 +875,14 @@ class BattleReportPlugin(Star):
                     f"请用该角色原 QQ 给原来的机器人发送：/确认关联 {result['code']}\n"
                     "确认码10分钟有效，确认后即可使用原账号权限喵。"))
 
-    async def _waiting_profile(self, scope, uid, binding):
+    async def _waiting_role_names(self, scope, openids):
         if self._check_db():
-            return '', '暂不可用'
-        home = await self._get_group_home(scope[2], scope[1])
+            return {}
+        _, appid, group_id = scope
+        home = await self._get_group_home(group_id, appid)
         if not home:
-            return '', '未绑定角色'
-        identity = await self.db.get_official_identity(scope[1], uid)
-        user = await self.db.get_user_by_qq(home, identity['qq_id']) if identity else None
-        if user:
-            display = user['name']
-            players = await self.db.get_user_players(home, user['id'])
-        elif binding:
-            if binding.get("home_team") != home:
-                return '', '未绑定'
-            query = binding["query"]
-            role = await self.db.resolve_role(home, query)
-            if role:
-                display, players = role['user_name'], role['players']
-            elif await self.db.get_player_binding(home, query):
-                display, players = query, [query]
-            else:
-                return '', '未绑定'
-        else:
-            return '', '未关联'
-        now = datetime.now(timezone(timedelta(hours=8)))
-        date_from = f"{now.year}-{now.month:02}-01"
-        date_to = f"{now.year}-{now.month:02}-{calendar.monthrange(now.year, now.month)[1]:02}"
-        wins = losses = 0
-        for player in dict.fromkeys(players):
-            rec = await self.db.get_player_record(home, player, date_from, date_to, with_raid=False)
-            wins += int(rec.get('wins') or 0)
-            losses += int(rec.get('losses') or 0)
-        rate = (dict(stats.build_record_metrics(dict(wins=wins, losses=losses)))['胜率']
-                if wins + losses else '暂无胜负场次')
-        return display, rate
+            return {}
+        return await self.db.get_official_role_names(home, appid, openids)
 
     @filter.custom_filter(OfficialQueueFilter, priority=10000)
     async def official_queue_cmd(self, event: AstrMessageEvent):

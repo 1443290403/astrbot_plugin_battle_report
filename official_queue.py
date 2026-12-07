@@ -22,6 +22,7 @@ except ImportError:
 REFRESH = 240
 GATHER_TIMEOUT = READY_TIMEOUT = 600
 AUTO_DISBAND_NOTICE_TTL = 600
+ROLE_LOOKUP_TIMEOUT = 1.0
 CALL_ALL_COOLDOWN = 1800
 CALL_ALL_CALLBACK = 'battle_report:queue:call_all:v1'
 CALL_ALL_DEFAULT_HOURS = (8, 24)
@@ -189,11 +190,11 @@ def keyboard(car=None, *, show_call_all=True):
 class WaitingQueues:
     """插件注入消息发送及身份回调，发送可接收 plain 或 call_all 标志。"""
 
-    def __init__(self, path, send, profile, bind, *, proactive=True, clock=time.time, log=None,
+    def __init__(self, path, send, role_names, bind, *, proactive=True, clock=time.time, log=None,
                  call_all_closed=call_all_closed_message):
         self.path = Path(path)
         self.send = send
-        self.profile = profile
+        self.role_names = role_names
         self.bind = bind
         self.proactive = proactive
         self.clock = clock
@@ -498,6 +499,14 @@ class WaitingQueues:
                     room['outbox'] = [n for n in room['outbox'] if n['id'] != notice['id']]
 
     async def panel(self, scope, room, car=None, *, call_all=False, status=''):
+        role_names = {}
+        openids = {uid for car in room['cars'] for uid in car['members']}
+        if openids and self.role_names:
+            try:
+                role_names = await asyncio.wait_for(self.role_names(scope, openids), timeout=ROLE_LOOKUP_TIMEOUT)
+            except Exception as exc:
+                if self.log:
+                    self.log.warning('QQ 官方等车角色名查询失败，使用原群昵称：%s', type(exc).__name__)
         now = self.clock()
         sections = ['<qqbot-at-everyone />\n来打友谊喵！发送 /友谊等车 查看或创建队伍，一起接友谊～'] if call_all else []
         sections.append('**友谊等车**')
@@ -510,7 +519,7 @@ class WaitingQueues:
             title = f'**{label} · {len(car["members"])}人** ' + input_text('/进队等车 ' + car['id'], '进队等车')
             members = []
             for uid, member in car['members'].items():
-                name = member['name'] or f'车友{uid[-4:]}'
+                name = role_names.get(uid) or member['name'] or f'车友{uid[-4:]}'
                 waited = max(0, int(now - member['joined_at']))
                 members.append(f'{avatar(scope[1], uid)} {input_text("@" + name + " ", name)} '
                                f'{waited // 60}:{waited % 60:02}')

@@ -15,9 +15,9 @@ SCOPE = ('official-a', 'app-a', 'group-openid')
 def setup_queue(tmp_path):
     clock = [0.0]
     send = AsyncMock(return_value={'id': 'response'})
-    profile = AsyncMock(side_effect=AssertionError('面板不再查询胜率'))
+    role_names = AsyncMock(return_value={})
     bind = AsyncMock(return_value={'home_team': 'a队', 'query': '云玩家'})
-    service = queue.WaitingQueues(tmp_path / 'queues.json', send, profile, bind, clock=lambda: clock[0])
+    service = queue.WaitingQueues(tmp_path / 'queues.json', send, role_names, bind, clock=lambda: clock[0])
     counter = [0]
     async def act(action='等车', raw='', uid='u1', scope=SCOPE, msg=None):
         counter[0] += 1
@@ -61,7 +61,7 @@ def test_all_cars_in_one_compact_panel_members_on_one_logical_line_without_stats
         assert 'https://q.qlogo.cn/qqapp/app-a/u1/100' in text
         assert 'qqbot-at-user' not in text
         assert 'text="@群名片u1 " show="群名片u1"' in text
-        service.profile.assert_not_awaited()
+        assert service.role_names.await_args.args == (SCOPE, {'u1', 'u2', 'u3'})
     asyncio.run(scenario())
 
 
@@ -89,6 +89,30 @@ def test_partial_car_lives_ten_minutes_and_broadcasts_every_four_without_join_re
         assert not service.room(SCOPE)['cars']
         assert all(queue.mention(uid) in texts(send)[-1] for uid in ['u1', 'u2'])
         assert '已自动解散' in texts(send)[-1]
+    asyncio.run(scenario())
+
+
+def test_panel_reads_current_role_for_already_waiting_members_and_falls_back_on_failure(setup_queue):
+    service, clock, send, act = setup_queue
+
+    async def scenario():
+        await act()
+        await act('我也要等车', uid='u2')
+        service.role_names.return_value = {'u1': '红莲'}
+        clock[0] = 240
+        await service.tick()
+        assert 'text="@红莲 " show="红莲"' in texts(send)[-1]
+        assert 'text="@群名片u2 " show="群名片u2"' in texts(send)[-1]
+        assert '群名片u1' not in texts(send)[-1]
+        assert service.room(SCOPE)['cars'][0]['members']['u1']['name'] == '群名片u1'
+        service.role_names.side_effect = TimeoutError()
+        await act(uid='viewer')
+        assert 'text="@群名片u1 " show="群名片u1"' in texts(send)[-1]
+        service.role_names.side_effect = None
+        service.role_names.return_value = {'u1': '改名后'}
+        await act(uid='viewer')
+        assert 'show="改名后"' in texts(send)[-1]
+
     asyncio.run(scenario())
 
 
@@ -270,7 +294,7 @@ def test_daily_numbers_reset_at_beijing_midnight_but_tokens_and_old_cars_remain_
         assert '车次号有重复' in texts(send)[-1]
         await act('我也要等车', old['id'], uid='u3')
         assert 'u3' in old['members'] and 'u3' not in new['members']
-        restored = queue.WaitingQueues(service.path, send, service.profile, service.bind, clock=lambda: clock[0])
+        restored = queue.WaitingQueues(service.path, send, service.role_names, service.bind, clock=lambda: clock[0])
         assert restored.room(SCOPE)['next_number'] == 2
     asyncio.run(scenario())
 
@@ -299,7 +323,7 @@ def test_restart_preserves_first_ready_flag_deadline_and_shared_broadcast(setup_
         clock[0] = 100
         await act('我也要等车', uid='u3')
         await act('跑路了再见', uid='u3')
-        restored = queue.WaitingQueues(service.path, send, service.profile, service.bind, clock=lambda: clock[0])
+        restored = queue.WaitingQueues(service.path, send, service.role_names, service.bind, clock=lambda: clock[0])
         await restored.execute(SCOPE, '我也要等车', '', 'u4', '萌新', 'rejoin')
         assert restored.room(SCOPE)['cars'][0]['deadline'] == 700
         assert restored.room(SCOPE)['cars'][0]['ready']
@@ -332,7 +356,7 @@ def test_failed_notice_survives_restart_then_retries_at_four_minutes(setup_queue
         clock[0] = 600
         await service.tick()
         assert not service.room(SCOPE)['cars'] and service.room(SCOPE)['outbox']
-        restored = queue.WaitingQueues(service.path, send, service.profile, service.bind, clock=lambda: clock[0])
+        restored = queue.WaitingQueues(service.path, send, service.role_names, service.bind, clock=lambda: clock[0])
         send.side_effect = None
         before = send.await_count
         clock[0] = 839
@@ -371,7 +395,7 @@ def test_proactive_permission_denial_waits_for_passive_reply_across_restart(setu
         log.warning.assert_called_once()
         log.exception.assert_not_called()
 
-        restored = queue.WaitingQueues(service.path, send, service.profile, service.bind,
+        restored = queue.WaitingQueues(service.path, send, service.role_names, service.bind,
                                       clock=lambda: clock[0], log=log)
         attempts = send.await_count
         clock[0] += 2 * queue.REFRESH
@@ -399,7 +423,7 @@ def test_auto_disband_is_dropped_at_expiry_even_when_a_new_reply_can_send_it(set
         notice, = service.room(SCOPE)['outbox']
         expires_at = deadline + queue.AUTO_DISBAND_NOTICE_TTL
         assert notice['expires_at'] == expires_at
-        restored = queue.WaitingQueues(service.path, send, service.profile, service.bind,
+        restored = queue.WaitingQueues(service.path, send, service.role_names, service.bind,
                                       clock=lambda: clock[0])
         clock[0] = expires_at - 1
         await restored.tick()
@@ -449,7 +473,7 @@ def test_upgrade_discards_undated_auto_disband_notices_only(setup_queue):
             service.notify(room, '123456789', [], plain=True, after=departure)
             service.notify(room, '4号车已解散喵。', ['u4'])
         clock[0] = 3 * 3600
-        restored = queue.WaitingQueues(service.path, send, service.profile, service.bind,
+        restored = queue.WaitingQueues(service.path, send, service.role_names, service.bind,
                                       clock=lambda: clock[0])
         send.reset_mock()
         await restored.execute(SCOPE, '等车帮助', '', 'u1', '群名片', 'new-reply')
@@ -659,7 +683,7 @@ def test_call_all_button_hidden_until_cooldown_expires_across_refresh_and_restar
         original_panels = [c for c in send.await_args_list if c.args[0] == SCOPE and c.args[2]]
         assert all(b['action']['data'] != queue.CALL_ALL_CALLBACK
                    for row in original_panels[-1].args[2]['content']['rows'] for b in row['buttons'])
-        restored = queue.WaitingQueues(service.path, send, service.profile, service.bind, clock=lambda: clock[0])
+        restored = queue.WaitingQueues(service.path, send, service.role_names, service.bind, clock=lambda: clock[0])
         await restored.execute(SCOPE, '等车', '', 'u1', '云玩家', 'restart')
         assert actions() == baseline[:-1]
         clock[0] = 1799.999
@@ -702,7 +726,7 @@ def test_call_all_expiry_boundary_survives_restart_empty_room_and_midnight(setup
         until = clock[0] + 1800
         clock[0] += 600
         await service.tick()
-        restored = queue.WaitingQueues(service.path, send, service.profile, service.bind, clock=lambda: clock[0],
+        restored = queue.WaitingQueues(service.path, send, service.role_names, service.bind, clock=lambda: clock[0],
                                        call_all_closed=service.call_all_closed)
         assert not restored.room(SCOPE)['cars']
         clock[0] = until - 0.01
@@ -809,7 +833,7 @@ def test_call_all_failure_has_no_cooldown_or_automatic_retry_but_new_request_can
         await service.tick()
         await act('等车帮助')
         assert len(texts(send, '<qqbot-at-everyone />')) == 1
-        restored = queue.WaitingQueues(service.path, send, service.profile, service.bind, clock=lambda: clock[0])
+        restored = queue.WaitingQueues(service.path, send, service.role_names, service.bind, clock=lambda: clock[0])
         await restored.execute(SCOPE, '呼叫全体', '', 'u2', '萌新', 'failed-call')
         assert len(texts(send, '<qqbot-at-everyone />')) == 1
         await restored.execute(SCOPE, '呼叫全体', '', 'u2', '萌新', 'retry')

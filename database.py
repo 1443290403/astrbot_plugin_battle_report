@@ -1173,6 +1173,22 @@ class Database:
                WHERE a.appid = %s AND a.openid = %s""", (appid, openid))
         return rows[0] if rows else None
 
+    async def get_official_role_names(self, home_team: str, appid: str, openids: set[str]) -> dict[str, str]:
+        """Read the current team's role names through verified official identities."""
+        if not openids:
+            return {}
+        placeholders = ','.join(['%s'] * len(openids))
+        rows = await self._query(
+            f"""SELECT a.openid, MIN(role_user.name) AS name
+                FROM official_user_accounts a
+                JOIN users linked_user ON linked_user.id = a.user_id AND linked_user.qq_id = a.qq_id
+                JOIN users role_user ON role_user.qq_id = a.qq_id AND role_user.home_team = %s
+                WHERE a.appid = %s AND a.openid IN ({placeholders})
+                GROUP BY a.openid HAVING COUNT(*) = 1""",
+            (home_team, appid, *sorted(openids)),
+        )
+        return {row['openid']: row['name'] for row in rows}
+
     async def get_official_sync_roles(self, home_team: str) -> list[dict]:
         return await self._query(
             "SELECT MIN(id) AS id, qq_id FROM users WHERE home_team = %s AND qq_id <> '' "
