@@ -1,4 +1,4 @@
-"""Pillow 胜率走势图生成（含中文字体多路径兜底）。
+"""Pillow 排行、战绩卡和胜率趋势图，使用维多利亚信笺样式。
 
 图表内容：左轴按胜率范围自动缩放，主曲线为累计胜率，次曲线（虚线，右轴）为
 累计场次，x 轴为日期（抽样显示 MM-DD）。
@@ -28,44 +28,62 @@ _FONT_CANDIDATES_BOLD = [
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
 ] + _FONT_CANDIDATES
 
+_SERIF_FONT_CANDIDATES = [
+    "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+    r"C:\Windows\Fonts\simsun.ttc",
+    "/usr/share/fonts/truetype/arphic/uming.ttc",
+]
+
 _font_cache: dict[tuple, object] = {}
 _warned = False
-_DRAGON_ENGRAVING = Path(__file__).with_name("assets") / "dragon_engraving.png"
-_VICTORIAN_CORNER = _DRAGON_ENGRAVING.with_name("victorian_corner.png")
-_LETTER_PAPER = "#faf7f0"
+_VICTORIAN_CORNER = Path(__file__).with_name("assets") / "victorian_corner.png"
+
+_LETTER_PAPER = "#f8f4ec"
+_TABLE_PAPER = "#fcf9f2"
+_INK = "#253744"
+_MUTED_INK = "#565f61"
+_ACCENT_INK = "#365b70"
+_GAMES_INK = "#826b48"
+_FRAME_LINE = "#77848d"
+_FRAME_HAIRLINE = "#a5a7a3"
+_TEAM_BG = "#eee6d5"
+_HEADER_BG = "#f1ebdf"
+_SUMMARY_HEAD = "#e9deca"
+_SUMMARY_BG = "#f0e8d7"
+_ROW_STRIPE = "#f6f0e4"
+_ROW_LINE = "#e4dac7"
+_BORDER = "#c9bda5"
 
 
-def _draw_dragon_border(image) -> None:
-    """绘制带卷叶角花和青眼白龙徽饰的维多利亚信笺边框。"""
+def _draw_victorian_border(image) -> None:
+    """绘制双线信笺边框和四角卷叶纹。"""
     from PIL import Image, ImageDraw, ImageOps
 
     width, height = image.size
     if width < 160 or height < 90:
         return
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((6, 6, width - 7, height - 7), outline=_FRAME_LINE)
     try:
-        with Image.open(_VICTORIAN_CORNER) as ornament, Image.open(_DRAGON_ENGRAVING) as asset:
+        with Image.open(_VICTORIAN_CORNER) as ornament:
             corner = ornament.convert("RGBA")
-            engraving = asset.convert("RGBA")
     except OSError:
+        draw.rectangle((15, 15, width - 16, height - 16), outline=_FRAME_HAIRLINE)
         return
 
-    with corner, engraving:
+    with corner:
         corner_size = min(115, width // 6, height // 4)
         corner.thumbnail((corner_size, corner_size), Image.Resampling.LANCZOS)
-        crest_half_width = min(52, width // 8)
-        engraving.thumbnail((crest_half_width * 2 - 14, 20), Image.Resampling.LANCZOS)
-        draw = ImageDraw.Draw(image)
-        ink, hairline = "#60758c", "#a0aebd"
-        draw.rectangle((6, 6, width - 7, height - 7), outline=ink)
 
         left, top = 10, 9
         corner_w, corner_h = corner.size
         right, bottom = width - left - corner_w, height - top - corner_h
         rail_x, rail_y = left + corner_w - 2, top + corner_h - 2
         for y in (15, height - 16):
-            draw.line((rail_x, y, width - rail_x - 1, y), fill=hairline)
+            draw.line((rail_x, y, width - rail_x - 1, y), fill=_FRAME_HAIRLINE)
         for x in (15, width - 16):
-            draw.line((x, rail_y, x, height - rail_y - 1), fill=hairline)
+            draw.line((x, rail_y, x, height - rail_y - 1), fill=_FRAME_HAIRLINE)
 
         image.paste(corner, (left, top), corner)
         with ImageOps.mirror(corner) as reflected, ImageOps.flip(corner) as inverted:
@@ -74,24 +92,20 @@ def _draw_dragon_border(image) -> None:
             with ImageOps.mirror(inverted) as opposite:
                 image.paste(opposite, (right, bottom), opposite)
 
-        # 椭圆徽框嵌入底边线，青眼白龙沿徽框的横轴排列。
-        center = width // 2
-        crest_left, crest_right = center - crest_half_width, center + crest_half_width
-        draw.ellipse((crest_left, height - 31, crest_right, height - 3), fill=_LETTER_PAPER, outline=ink)
-        draw.ellipse((crest_left + 4, height - 28, crest_right - 4, height - 6), outline=hairline)
-        image.paste(engraving, (center - engraving.width // 2, height - 17 - engraving.height // 2), engraving)
 
-
-def _load_font(size: int, bold: bool = False):
+def _load_font(size: int, bold: bool = False, *, serif: bool = False):
     """加载指定字号的中文字体，带缓存；找不到则退回默认字体并告警一次。"""
     global _warned
-    key = (size, bold)
+    key = (size, bold, serif)
     if key in _font_cache:
         return _font_cache[key]
     from PIL import ImageFont
 
     font = None
-    for p in (_FONT_CANDIDATES_BOLD if bold else _FONT_CANDIDATES):
+    candidates = _FONT_CANDIDATES_BOLD if bold else _FONT_CANDIDATES
+    if serif:
+        candidates = _SERIF_FONT_CANDIDATES + candidates
+    for p in candidates:
         if os.path.exists(p):
             try:
                 font = ImageFont.truetype(p, size)
@@ -108,7 +122,7 @@ def _load_font(size: int, bold: bool = False):
     return font
 
 
-def _dashed_line(draw, start, end, fill="#999999", dash=6, gap=4, width=1):
+def _dashed_line(draw, start, end, fill=_GAMES_INK, dash=6, gap=4, width=2):
     """在两点间绘制虚线。"""
     import math
 
@@ -167,12 +181,12 @@ def _trend_image(
     if not points:
         raise ValueError("无可绘制的数据点")
 
-    img = Image.new("RGB", (width, height), _LETTER_PAPER if framed else "white")
+    img = Image.new("RGB", (width, height), _LETTER_PAPER)
     if framed:
-        _draw_dragon_border(img)
+        _draw_victorian_border(img)
     draw = ImageDraw.Draw(img)
 
-    font_title = _load_font(round(20 * scale))
+    font_title = _load_font(round(21 * scale), True, serif=True)
     font_small = _load_font(round(12 * scale))
 
     margin_left, margin_right = round(80 * scale), round(90 * scale)
@@ -182,7 +196,7 @@ def _trend_image(
     plot_h = height - margin_top - margin_bottom
 
     title_y = round((30 if framed else 22) * scale)
-    draw.text((width / 2, title_y), title, font=font_title, fill="black", anchor="mm")
+    draw.text((width / 2, title_y), title, font=font_title, fill=_INK, anchor="mm")
 
     n = len(points)
     # 首尾点与坐标轴边界留出等量空白，单点居中；两条曲线和日期共用。
@@ -202,35 +216,34 @@ def _trend_image(
     # 网格、刻度与曲线共用同一映射；累计场次仍使用独立右轴。
     for v in ticks:
         y = py(v)
-        draw.line([(margin_left, y), (width - margin_right, y)], fill="#DDDDDD", width=1)
-        draw.text((margin_left - 8, y), f"{v}%", font=font_small, fill="gray", anchor="rm")
-
-    # 主曲线：累计胜率
-    coords = [(px(i), py(p["win_rate"])) for i, p in enumerate(points)]
-    if n == 1:
-        c = coords[0]
-        draw.ellipse([c[0] - 4, c[1] - 4, c[0] + 4, c[1] + 4], fill="#2f6fed")
-    else:
-        draw.line(coords, fill="#2f6fed", width=2)
-        for c in coords:
-            draw.ellipse([c[0] - 3, c[1] - 3, c[0] + 3, c[1] + 3], fill="#2f6fed")
+        draw.line((margin_left, y, width - margin_right, y), fill=_BORDER if v == y_min else _ROW_LINE)
+        draw.text((margin_left - 8, y), f"{v}%", font=font_small, fill=_MUTED_INK, anchor="rm")
 
     # 次曲线（虚线，右轴）：累计场次
     max_games = max(p["total"] for p in points)
     if max_games > 0:
         draw.text((width - margin_right + 8, margin_top), str(max_games),
-                  font=font_small, fill="gray", anchor="lm")
+                  font=font_small, fill=_GAMES_INK, anchor="lm")
         draw.text((width - margin_right + 8, margin_top + plot_h), "0",
-                  font=font_small, fill="gray", anchor="lm")
+                  font=font_small, fill=_GAMES_INK, anchor="lm")
         gcoords = [(px(i), margin_top + plot_h * (1 - p["total"] / max_games)) for i, p in enumerate(points)]
         if n > 1:
             for i in range(n - 1):
                 _dashed_line(draw, gcoords[i], gcoords[i + 1])
         else:
             draw.ellipse([gcoords[0][0] - 3, gcoords[0][1] - 3, gcoords[0][0] + 3, gcoords[0][1] + 3],
-                         fill="#999999")
+                         fill=_GAMES_INK)
 
-    # 点位标注使用实际胜率；白色描边保证与灰色场次线交叉时仍可辨认。
+    # 在场次虚线上方绘制累计胜率，交叉时仍能连续辨认主曲线。
+    coords = [(px(i), py(p["win_rate"])) for i, p in enumerate(points)]
+    if n > 1:
+        draw.line(coords, fill=_ACCENT_INK, width=round(2 * scale))
+    radius = round(4 * scale)
+    for x, y in coords:
+        draw.ellipse((x - radius, y - radius, x + radius, y + radius),
+                     fill=_ACCENT_INK, outline=_LETTER_PAPER)
+
+    # 点位标注使用实际胜率，纸色描边在网格线上保持可读。
     label_boxes = []
     for point, (x, y) in zip(points, coords):
         text = f"{point['win_rate']:g}%"
@@ -250,9 +263,9 @@ def _trend_image(
                     break
             if label_y != y - 8:
                 draw.line([(x, y), (x, box[3] + 2 if label_y < y else box[1] - 2)],
-                          fill="#bad0fa", width=1)
+                          fill=_FRAME_HAIRLINE, width=1)
         draw.text((x, label_y), text, font=font_small,
-                  fill="#2f6fed", anchor="ms", stroke_width=2, stroke_fill="white")
+                  fill=_ACCENT_INK, anchor="ms", stroke_width=2, stroke_fill=_LETTER_PAPER)
 
     # x 轴日期标签按宽度抽样，合并点分两行展示起止日期。
     step = max(1, n // 10)
@@ -268,9 +281,9 @@ def _trend_image(
         if "period_start" in point:
             start = _short_date(point["period_start"])
             draw.multiline_text(label_pos, f"{start}～\n{end}", font=font_small,
-                                fill="black", anchor="ma", align="center", spacing=1)
+                                fill=_INK, anchor="ma", align="center", spacing=1)
         else:
-            draw.text(label_pos, end, font=font_small, fill="black", anchor="ma")
+            draw.text(label_pos, end, font=font_small, fill=_INK, anchor="ma")
 
     # 图例放在绘图区外，标明缩放范围，避免遮住放大后的曲线。
     legend_y = height - (25 if framed else 14)
@@ -278,11 +291,16 @@ def _trend_image(
     legend_left = max(margin_left, corner_inset)
     legend_right = width - max(margin_right, corner_inset)
     draw.text((legend_left, legend_y), f"胜率轴：{y_min}%–{y_max}%",
-              font=font_small, fill="gray", anchor="lm")
-    draw.text((legend_right - 100, legend_y), "■ 累计胜率",
-              font=font_small, fill="#2f6fed", anchor="rm")
-    draw.text((legend_right, legend_y), "-- 累计场次",
-              font=font_small, fill="#999999", anchor="rm")
+              font=font_small, fill=_MUTED_INK, anchor="lm")
+    for label, color in (("累计场次", _GAMES_INK), ("累计胜率", _ACCENT_INK)):
+        draw.text((legend_right, legend_y), label, font=font_small, fill=color, anchor="rm")
+        key_end = legend_right - font_small.getlength(label) - 7
+        key_start = key_end - round(18 * scale)
+        if color == _GAMES_INK:
+            _dashed_line(draw, (key_start, legend_y), (key_end, legend_y))
+        else:
+            draw.line((key_start, legend_y, key_end, legend_y), fill=color, width=2)
+        legend_right = key_start - round(16 * scale)
 
     return img
 
@@ -322,38 +340,37 @@ def make_record_images(title: str, home_team: str, period: str,
     """战绩与趋势同图，多 ID 时综合战绩与各 ID 横向对照，始终输出一张图。"""
     from PIL import Image, ImageDraw
 
-    width, pad, gap = 900, 36, 16
+    width, pad, gap = 900, 44, 14
     content_w = width - pad * 2
-    title_font, body_font = _load_font(40, True), _load_font(24)
-    small_font, value_font = _load_font(22), _load_font(40, True)
-    blue, ink, muted = "#2f6fed", "#17243b", "#63718a"
+    title_font, body_font = _load_font(40, True, serif=True), _load_font(23)
+    small_font, value_font = _load_font(21), _load_font(36, True)
     players, details = players or [], details or []
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     def header_lines():
         scope = "战队战绩" if team else "个人战绩"
-        result = [(scope, body_font, blue)]
-        result += [(line, title_font, ink) for line in _wrap_card_text(title, title_font, content_w)]
-        for text in (f"战队：{home_team}", period):
-            result += [(line, small_font, muted) for line in _wrap_card_text(text, small_font, content_w)]
+        result = [(scope, body_font, _ACCENT_INK)]
+        result += [(line, title_font, _INK) for line in _wrap_card_text(title, title_font, content_w)]
+        metadata = f"战队：{home_team}  ·  {period}"
+        result += [(line, small_font, _MUTED_INK) for line in _wrap_card_text(metadata, small_font, content_w)]
         if players:
             text = "参赛 ID：" + "、".join(players[:4])
             if len(players) > 4:
                 text += f" 等 {len(players)} 个"
                 if details:
                     text += "，完整列表见明细"
-            result += [(line, small_font, muted) for line in _wrap_card_text(text, small_font, content_w)]
+            result += [(line, small_font, _MUTED_INK) for line in _wrap_card_text(text, small_font, content_w)]
         return result
 
     def text_height(lines):
-        return sum(font.size + 14 for _, font, _ in lines)
+        return sum(font.size + 11 for _, font, _ in lines)
 
     def draw_header(draw, lines):
         y = pad
         for text, font, color in lines:
-            draw.text((pad, y), text, font=font, fill=color)
-            y += font.size + 14
+            draw.text((width / 2, y), text, font=font, fill=color, anchor="mt")
+            y += font.size + 11
         return y + 12
 
     def draw_metrics(draw, data, y):
@@ -364,94 +381,93 @@ def make_record_images(title: str, home_team: str, period: str,
         for i, (label, value) in enumerate(data):
             x = pad + (i % 2) * (cell_w + gap)
             top = y + (i // 2) * cell_h
-            draw.rounded_rectangle((x, top, x + cell_w, top + cell_h - gap), radius=14,
-                                   fill="#eaf1ff" if i < 2 else "white")
-            draw.text((x + 18, top + 8), label, font=label_font, fill=muted)
+            draw.rectangle((x, top, x + cell_w, top + cell_h - gap),
+                           fill=_SUMMARY_BG if i < 2 else _TABLE_PAPER, outline=_BORDER)
+            draw.text((x + 18, top + 10), label, font=label_font, fill=_MUTED_INK, anchor="lt")
             # 极端大数也不会越过单元格；只缩小数值字号，不修改数值文本。
             fitting = number_font
             while fitting.getlength(value) > cell_w - 36 and fitting.size > 12:
                 fitting = _load_font(fitting.size - 2, True)
-            draw.text((x + 18, top + 40), value, font=fitting,
-                      fill=blue if label in ("胜率", "总积分") else ink)
+            draw.text((x + 18, top + 42), value, font=fitting,
+                      fill=_ACCENT_INK if label in ("胜率", "总积分") else _INK, anchor="lt")
         return y + ((len(data) + 1) // 2) * cell_h
 
     # 多 ID 列与综合列共用指标行；每组最多三个 ID，组间纵向衔接在同一张图内。
-    label_w, summary_w = 148, 176
+    label_w, summary_w, row_h = 144, 168, 54
+    head_font = _load_font(22, True)
     table_groups = []
     for offset in range(0, len(details), 3):
         group = details[offset:offset + 3]
-        id_w = (content_w - label_w - summary_w) // len(group)
-        headers = [("指标", label_w), ("综合战绩", summary_w)] + [(name, id_w) for name, _ in group]
-        wrapped = [(_wrap_card_text(name, body_font, cell_w - 24), cell_w) for name, cell_w in headers]
-        head_h = max(76, max(len(names) for names, _ in wrapped) * 34 + 24)
+        id_w, remainder = divmod(content_w - label_w - summary_w, len(group))
+        headers = [("指标", label_w), ("综合战绩", summary_w)] + [
+            (name, id_w + (i < remainder)) for i, (name, _) in enumerate(group)
+        ]
+        wrapped = [(_wrap_card_text(name, head_font, cell_w - 24), cell_w) for name, cell_w in headers]
+        head_h = max(66, max(len(names) for names, _ in wrapped) * 32 + 22)
         table_groups.append((group, wrapped, head_h))
 
     def draw_tables(draw, y):
         for group, headers, head_h in table_groups:
+            table_top = y
             x = pad
             for column, (names, cell_w) in enumerate(headers):
-                draw.rectangle((x, y, x + cell_w, y + head_h), fill="#dce8ff" if column == 1 else "#eaf1ff")
-                text_y = y + (head_h - len(names) * 34) / 2
+                draw.rectangle((x, y, x + cell_w, y + head_h), fill=_SUMMARY_HEAD if column == 1 else _HEADER_BG)
+                text_y = y + (head_h - len(names) * 32) / 2
                 for name in names:
-                    draw.text((x + cell_w / 2, text_y + 17), name, font=body_font, fill=blue, anchor="mm")
-                    text_y += 34
+                    draw.text((x + cell_w / 2, text_y + 16), name, font=head_font,
+                              fill=_ACCENT_INK if column == 1 else _INK, anchor="mm")
+                    text_y += 32
                 x += cell_w
             y += head_h
             values = [dict(data) for _, data in group]
+            colors = [_MUTED_INK, _ACCENT_INK] + [_INK] * len(group)
             for row, (label, summary) in enumerate(metrics):
                 x = pad
                 row_values = [label, summary] + [data.get(label, "—") for data in values]
                 for column, ((_, cell_w), value) in enumerate(zip(headers, row_values)):
-                    fill = "#eaf1ff" if column == 1 else ("white" if row % 2 == 0 else "#f8faff")
-                    draw.rectangle((x, y, x + cell_w, y + 58), fill=fill)
-                    font = body_font if column == 0 else _load_font(32, True)
+                    fill = _SUMMARY_BG if column == 1 else (_TABLE_PAPER if row % 2 == 0 else _ROW_STRIPE)
+                    draw.rectangle((x, y, x + cell_w, y + row_h), fill=fill)
+                    emphasis = column == 1
+                    font = body_font if column == 0 else _load_font(30 if emphasis else 27, emphasis)
                     while font.getlength(value) > cell_w - 24 and font.size > 12:
-                        font = _load_font(font.size - 2, column != 0)
-                    draw.text((x + cell_w / 2, y + 29), value, font=font,
-                              fill=muted if column == 0 else ink, anchor="mm")
+                        font = _load_font(font.size - 2, emphasis)
+                    draw.text((x + cell_w / 2, y + row_h / 2), value,
+                              font=font, fill=colors[column], anchor="mm")
                     x += cell_w
-                y += 58
+                draw.line((pad, y, width - pad, y), fill=_BORDER if row == 0 else _ROW_LINE)
+                y += row_h
+            draw.rectangle((pad, table_top, width - pad, y), outline=_BORDER)
             y += 24
         return y
 
     lines = header_lines()
     chart_h = 450 if points and not trend_note else 200
     header_h = pad + text_height(lines) + 12
-    metrics_h = (sum(head_h + len(metrics) * 58 + 24 for _, _, head_h in table_groups)
+    metrics_h = (sum(head_h + len(metrics) * row_h + 24 for _, _, head_h in table_groups)
                  if details else ((len(metrics) + 1) // 2) * 108)
     height = header_h + metrics_h + chart_h + 76
     img = Image.new("RGB", (width, height), _LETTER_PAPER)
-    _draw_dragon_border(img)
+    _draw_victorian_border(img)
     draw = ImageDraw.Draw(img)
     y = draw_header(draw, lines)
     y = (draw_tables(draw, y) if details else draw_metrics(draw, metrics, y)) + 8
     if points and not trend_note:
+        draw.line((pad, y, width - pad, y), fill=_BORDER)
         trend = _trend_image(points, "友谊赛整场累计胜率" if team else "友谊对局累计胜率",
                              content_w, chart_h, scale=1.4)
-        img.paste(trend, (pad, y))
+        img.paste(trend, (pad, y + 1))
         trend.close()
     else:
-        draw.rounded_rectangle((pad, y, width - pad, y + chart_h), radius=16, fill="white")
+        draw.rectangle((pad, y, width - pad, y + chart_h), fill=_TABLE_PAPER, outline=_BORDER)
         draw.text((width // 2, y + chart_h // 2), trend_note or "本期暂无友谊胜负记录",
-                  font=body_font, fill=muted, anchor="mm")
-    draw.text((pad, height - 60), "平局不计胜率 · 踢馆积分单独统计", font=small_font, fill=muted)
+                  font=body_font, fill=_MUTED_INK, anchor="mm")
+    draw.text((width / 2, height - 43), "平局不计胜率 · 踢馆积分单独统计",
+              font=small_font, fill=_MUTED_INK, anchor="mm")
     img.save(out_path)
     img.close()
     return [out_path.resolve()]
 
-_RANK_INK = "#182d2c"
-_RANK_MUTED = "#516665"
-_RANK_ACCENT = "#126357"
-_TEAM_BG = "#eaf4ef"
-_HEADER_BG = "#f3f6f5"
-_ROW_STRIPE = "#fafcfb"
-_ROW_LINE = "#e6edeb"
-_BORDER = "#d6e2de"
-_MEDAL = {
-    1: ("#f8eed6", "#78500f"),
-    2: ("#eaf0f4", "#435969"),
-    3: ("#f5eae3", "#784931"),
-}
+_MEDAL_INK = {1: "#74521f", 2: "#4f6270", 3: "#805340"}
 _CELL_PAD_X = 15
 
 
@@ -463,7 +479,7 @@ def make_ranking_image(
     max_rows: int | None = 30,
     panel: list[tuple[str, str]] | None = None,
 ) -> Path:
-    """把排行单元格网格渲染成 PNG 表格图片（浅色简洁风格）。
+    """把排行单元格网格渲染成维多利亚信笺风格的 PNG 表格。
 
     Args:
         cells: stats.build_ranking_cells 的输出（首行=表头，其后为数据行）。
@@ -489,7 +505,7 @@ def make_ranking_image(
         truncated = len(data_rows) - max_rows
     shown = data_rows if truncated <= 0 else data_rows[:max_rows]
 
-    font_title = _load_font(25, bold=True)
+    font_title = _load_font(28, True, serif=True)
     font_head = _load_font(14, bold=True)
     font_data = _load_font(15)
     font_emphasis = _load_font(15, bold=True)
@@ -507,7 +523,6 @@ def make_ranking_image(
 
     margin = 34
     paper_margin_y = 39
-    title_h = 68
     head_h = 40
     row_h = 44
     metric_head_h = 34
@@ -523,6 +538,8 @@ def make_ranking_image(
     team_fonts = [font_metric] * len(team_header)
     team_widths = column_widths(team_header, [team_values], team_fonts)
     table_w = max(sum(rank_widths), sum(team_widths))
+    title_lines = _wrap_card_text(title, font_title, table_w - 2 * _CELL_PAD_X)
+    title_h = 64 + (len(title_lines) - 1) * 36
     rank_h = head_h + row_h * len(shown) + note_h
     team_h = metric_head_h + metric_row_h if panel else 0
     right = margin + table_w
@@ -530,15 +547,14 @@ def make_ranking_image(
     img_h = 2 * paper_margin_y + title_h + team_h + rank_h + footer_h
 
     img = Image.new("RGB", (img_w, img_h), _LETTER_PAPER)
-    _draw_dragon_border(img)
+    _draw_victorian_border(img)
     draw = ImageDraw.Draw(img)
-    draw.rounded_rectangle((margin, paper_margin_y, right, img_h - paper_margin_y), radius=14,
-                           fill="white", outline=_BORDER)
 
-    draw.text((margin + _CELL_PAD_X, paper_margin_y + title_h / 2), title, font=font_title,
-              fill=_RANK_INK, anchor="lm")
+    for index, line in enumerate(title_lines):
+        draw.text((img_w / 2, paper_margin_y + 28 + index * 36), line,
+                  font=font_title, fill=_INK, anchor="mm")
 
-    def draw_cell(x, y, w, h, text, font, fill, align, badge=None):
+    def draw_cell(x, y, w, h, text, font, fill, align):
         t = str(text)
         text_w = font.getlength(t)
         if align == "left":
@@ -547,11 +563,7 @@ def make_ranking_image(
             tx = x + (w - text_w) / 2
         else:  # right
             tx = x + w - _CELL_PAD_X - text_w
-        center_y = y + h / 2
-        if badge:
-            draw.rounded_rectangle((tx - 8, center_y - 12, tx + text_w + 8, center_y + 12),
-                                   radius=12, fill=badge)
-        draw.text((tx, center_y), t, font=font, fill=fill, anchor="lm")
+        draw.text((tx, y + h / 2), t, font=font, fill=fill, anchor="lm")
 
     def draw_table(header, rows, widths, fonts, top, alignments, *, ranked=False):
         # 将剩余宽度分配给各列，让两张表的左右边缘对齐。
@@ -570,7 +582,7 @@ def make_ranking_image(
         if ranked:
             draw.line((margin + 1, y, right - 1, y), fill=_BORDER)
         for c, label in enumerate(header):
-            draw_cell(xs[c], y, widths[c], header_h, label, font_head, _RANK_MUTED, alignments[c])
+            draw_cell(xs[c], y, widths[c], header_h, label, font_head, _MUTED_INK, alignments[c])
         if not ranked:
             for x in xs[1:-1]:
                 draw.line((x, top + 16, x, top + background_h - 16), fill=_BORDER)
@@ -578,25 +590,27 @@ def make_ranking_image(
 
         for i, row in enumerate(rows):
             if ranked:
-                if i % 2 == 1:
-                    draw.rectangle((margin + 1, y, right - 1, y + data_h - 1), fill=_ROW_STRIPE)
+                draw.rectangle((margin + 1, y, right - 1, y + data_h - 1),
+                               fill=_ROW_STRIPE if i % 2 else _TABLE_PAPER)
                 draw.line((margin + 1, y, right - 1, y), fill=_ROW_LINE)
             for c, w in enumerate(widths):
                 value = row[c]
-                fill = _RANK_ACCENT if header[c] in accent_labels else _RANK_INK
-                badge, fill = _MEDAL.get(value, (None, fill)) if ranked and c == 0 else (None, fill)
-                draw_cell(xs[c], y, w, data_h, value, fonts[c], fill, alignments[c], badge)
+                fill = _ACCENT_INK if header[c] in accent_labels else _INK
+                if ranked and c == 0:
+                    fill = _MEDAL_INK.get(value, fill)
+                draw_cell(xs[c], y, w, data_h, value, fonts[c], fill, alignments[c])
             y += data_h
 
         if ranked and note_text:
             draw.line((margin + 1, y, right - 1, y), fill=_ROW_LINE)
             draw.text((margin + _CELL_PAD_X, y + note_h / 2), note_text,
-                      font=font_note, fill=_RANK_MUTED, anchor="lm")
+                      font=font_note, fill=_MUTED_INK, anchor="lm")
 
     y = paper_margin_y + title_h
     if panel:
         draw_table(team_header, [team_values], team_widths, team_fonts, y, ["center"] * len(team_header))
     draw_table(rank_header, shown, rank_widths, rank_fonts, y + team_h, aligns, ranked=True)
+    draw.rectangle((margin, y, right, y + team_h + rank_h), outline=_BORDER)
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)

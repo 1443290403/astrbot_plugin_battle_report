@@ -84,7 +84,7 @@ def test_embedded_trend_keeps_daily_labels_readable_for_constant_month(monkeypat
     boxes = []
     original = ImageDraw.ImageDraw.text
     def capture(self, xy, text, *args, **kwargs):
-        if kwargs.get('anchor') == 'ms' and kwargs.get('fill') == '#2f6fed':
+        if kwargs.get('anchor') == 'ms' and kwargs.get('fill') == chart._ACCENT_INK:
             boxes.append(self.textbbox(xy, text, font=kwargs['font'], anchor='ms', stroke_width=2))
         return original(self, xy, text, *args, **kwargs)
     monkeypatch.setattr(ImageDraw.ImageDraw, 'text', capture)
@@ -144,9 +144,10 @@ def test_trend_small_changes_are_visible_in_rendered_curve(tmp_path):
     assert chart.make_trend_chart(points, "云玩家 胜率走势", out) == out.resolve()
     with Image.open(out) as img:
         assert img.format == "PNG" and img.size == (960, 480)
-        # 仅检查绘图区的胜率蓝线，避免图例或文字干扰。
+        # 仅检查绘图区的胜率线，避免图例或文字干扰。
+        ink = ImageColor.getrgb(chart._ACCENT_INK)
         ys = [y for y in range(50, 426) for x in range(80, 871)
-              if img.getpixel((x, y)) == (47, 111, 237)]
+              if img.getpixel((x, y)) == ink]
     assert max(ys) - min(ys) >= 60
     assert points == original
 
@@ -175,7 +176,7 @@ def test_trend_points_have_symmetric_horizontal_space_and_aligned_dates(monkeypa
     original_ellipse = ImageDraw.ImageDraw.ellipse
     original_text = ImageDraw.ImageDraw.text
     def capture_ellipse(draw, xy, *args, **kwargs):
-        if kwargs.get('fill') == '#2f6fed':
+        if kwargs.get('fill') == chart._ACCENT_INK:
             dots.append((xy[0] + xy[2]) / 2)
         return original_ellipse(draw, xy, *args, **kwargs)
     def capture_text(draw, xy, text, *args, **kwargs):
@@ -184,7 +185,10 @@ def test_trend_points_have_symmetric_horizontal_space_and_aligned_dates(monkeypa
         return original_text(draw, xy, text, *args, **kwargs)
     monkeypatch.setattr(ImageDraw.ImageDraw, 'ellipse', capture_ellipse)
     monkeypatch.setattr(ImageDraw.ImageDraw, 'text', capture_text)
-    monkeypatch.setattr(chart, '_dashed_line', lambda draw, start, end: games.append((start[0], end[0])))
+    def capture_games(draw, start, end):
+        if start[1] != end[1]:
+            games.append((start[0], end[0]))
+    monkeypatch.setattr(chart, '_dashed_line', capture_games)
     points = [dict(date=f'2026-07-{d:02}', win_rate=60, total=d) for d in range(1, count + 1)]
     chart._trend_image(points, '示例趋势', width, height, scale).close()
     left, right = round(80 * scale), width - round(90 * scale)
@@ -201,7 +205,10 @@ def test_trend_points_have_symmetric_horizontal_space_and_aligned_dates(monkeypa
 
 def test_trend_win_rate_zoom_does_not_change_games_axis(tmp_path, monkeypatch):
     lines = []
-    monkeypatch.setattr(chart, "_dashed_line", lambda draw, start, end: lines.append((start, end)))
+    def capture_games(draw, start, end):
+        if start[1] != end[1]:
+            lines.append((start, end))
+    monkeypatch.setattr(chart, "_dashed_line", capture_games)
     for index, rates in enumerate(([54, 55, 56], [0, 50, 100])):
         points = [{"date": f"2026-10-{i + 1:02d}", "win_rate": rate, "total": 10 * (i + 1)}
                   for i, rate in enumerate(rates)]
@@ -359,7 +366,7 @@ def test_panel_none_matches_omitted(tmp_path):
     assert (a.width, a.height) == (b.width, b.height) == (c.width, c.height)
 
 
-def test_dragon_border_frames_all_chart_outputs_without_covering_content(tmp_path, monkeypatch):
+def test_victorian_border_frames_all_chart_outputs_with_unbroken_lower_rules(tmp_path, monkeypatch):
     cells = build_ranking_cells(_rows())
     points = [{"date": "2026-12-01", "win_rate": 60, "total": 10}]
 
@@ -372,7 +379,7 @@ def test_dragon_border_frames_all_chart_outputs_without_covering_content(tmp_pat
         return ranking, record, trend
 
     decorated = render(tmp_path / "decorated")
-    monkeypatch.setattr(chart, "_DRAGON_ENGRAVING", tmp_path / "missing.png")
+    monkeypatch.setattr(chart, "_draw_victorian_border", lambda image: None)
     for artwork, baseline in zip(decorated, render(tmp_path / "baseline")):
         with Image.open(artwork) as actual, Image.open(baseline) as plain:
             assert actual.size == plain.size
@@ -382,6 +389,9 @@ def test_dragon_border_frames_all_chart_outputs_without_covering_content(tmp_pat
                          (0, 32, 16, height - 32), (width - 16, 32, width, height - 32)):
                 assert difference.crop(side).getbbox() is not None
             assert difference.crop((34, 34, width - 34, height - 34)).getbbox() is None
+            for y in range(height - 31, height):
+                center = (width // 2 - 40, y, width // 2 + 40, y + 1)
+                assert (difference.crop(center).getbbox() is not None) == (y in (height - 7, height - 16))
 
 
 @pytest.mark.parametrize("max_rows", [1, None])
@@ -403,7 +413,7 @@ def test_team_summary_stacks_without_widening_or_changing_ranking_rows(tmp_path,
         ).getbbox() is None
         team_header_y = next(y for y in range(rank_top + offset) if stacked.getpixel((40, y)) == team_color)
         seam = rank_top + offset - 1
-        assert team_header_y == rank_top - 1
+        assert team_header_y == rank_top
         for x in (40, stacked.width - 40):
             assert all(stacked.getpixel((x, y)) == team_color for y in range(team_header_y, seam))
             assert stacked.getpixel((x, seam)) == ImageColor.getrgb(chart._BORDER)
