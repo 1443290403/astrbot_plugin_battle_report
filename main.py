@@ -476,7 +476,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.41.1")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.41.2")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -811,7 +811,7 @@ class BattleReportPlugin(Star):
         if getattr(self, "_waiting_queues", None) is None:
             self._waiting_queues = WaitingQueues(
                 self.data_dir / "official_waiting_queues.json", self._send_waiting_message,
-                self._waiting_role_names, self._bind_waiting_id,
+                self._waiting_roster, self._bind_waiting_id,
                 proactive=bool(self.config.get("official_queue_proactive", True)), log=logger,
                 call_all_closed=self._call_all_closed)
         self._waiting_queues.proactive = bool(self.config.get("official_queue_proactive", True))
@@ -875,14 +875,14 @@ class BattleReportPlugin(Star):
                     f"请用该角色原 QQ 给原来的机器人发送：/确认关联 {result['code']}\n"
                     "确认码10分钟有效，确认后即可使用原账号权限喵。"))
 
-    async def _waiting_role_names(self, scope, openids):
+    async def _waiting_roster(self, scope, openids):
         if self._check_db():
-            return {}
+            return '', {}
         _, appid, group_id = scope
         home = await self._get_group_home(group_id, appid)
         if not home:
-            return {}
-        return await self.db.get_official_role_names(home, appid, openids)
+            return '', {}
+        return home, await self.db.get_official_role_names(home, appid, openids)
 
     @filter.custom_filter(OfficialQueueFilter, priority=10000)
     async def official_queue_cmd(self, event: AstrMessageEvent):

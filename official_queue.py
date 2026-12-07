@@ -15,9 +15,9 @@ from urllib.parse import quote
 from uuid import uuid4
 
 try:
-    from .command_args import parse_command_args, single_name
+    from .command_args import format_roster_name, parse_command_args, single_name
 except ImportError:
-    from command_args import parse_command_args, single_name
+    from command_args import format_roster_name, parse_command_args, single_name
 
 REFRESH = 240
 GATHER_TIMEOUT = READY_TIMEOUT = 600
@@ -37,7 +37,7 @@ _LEGACY_AUTO_DISBAND_RE = re.compile(r'[0-9]+号车(?:未凑满3人|满员后长
 HELP = ('友谊等车流程喵～\n/友谊等车：查看车次，当前没有车次时创建并加入\n'
         '/进队等车 [车号]：加入车次，当前没有车次时创建并加入\n'
         '/再开一车：新增车次，已在队伍中时创建空车\n/离队：退出当前队伍\n'
-        '/发送群号 群号：通知同车成员并结束该车\n/解散：解散当前队伍\n'
+        '/发送群号 群号：通知同车成员，发送群号和参赛名单并结束该车\n/解散：解散当前队伍\n'
         '/呼叫全体：由SnowLuma @全体摇人友谊，默认北京时间08:00–24:00开放，成功后同群冷却30分钟\n'
         '入队后自动定位你的队伍，不用填写车号。\n'
         '/等车ID 角色或参赛ID：关联原账号，首次用原 QQ /确认关联 确认码\n'
@@ -162,6 +162,10 @@ def mention(uid):
     return f'<qqbot-at-user id="{html.escape(str(uid), quote=True)}" />'
 
 
+def member_name(uid, member, role_names):
+    return role_names.get(uid) or member['name'] or f'车友{uid[-4:]}'
+
+
 def avatar(appid, uid):
     """官方头像由同一应用的原始 OpenID 定位，不依赖 QQ 身份关联。"""
     url = f'https://q.qlogo.cn/qqapp/{quote(str(appid), safe="")}/{quote(str(uid), safe="")}/100'
@@ -190,11 +194,11 @@ def keyboard(car=None, *, show_call_all=True):
 class WaitingQueues:
     """插件注入消息发送及身份回调，发送可接收 plain 或 call_all 标志。"""
 
-    def __init__(self, path, send, role_names, bind, *, proactive=True, clock=time.time, log=None,
+    def __init__(self, path, send, roster, bind, *, proactive=True, clock=time.time, log=None,
                  call_all_closed=call_all_closed_message):
         self.path = Path(path)
         self.send = send
-        self.role_names = role_names
+        self.roster = roster
         self.bind = bind
         self.proactive = proactive
         self.clock = clock
@@ -265,13 +269,16 @@ class WaitingQueues:
                     if ('expires_at' in notice and (type(notice['expires_at']) not in (int, float)
                                                    or not math.isfinite(notice['expires_at']))):
                         raise ValueError('等车通知有效期格式错误')
-                    if (notice.get('format', 'markdown') not in ('markdown', 'text')
+                    if (notice.get('format', 'markdown') not in ('markdown', 'text', 'roster')
                             or ('after' in notice and (not isinstance(notice['after'], str)
                                                        or notice['after'] == notice['id']))):
                         raise ValueError('等车通知发送格式错误')
                     if (notice.get('format') == 'text'
                             and (notice['users'] or not re.fullmatch(r'[1-9][0-9]{4,11}', notice['text']))):
                         raise ValueError('等车群号通知格式错误')
+                    if (notice.get('format') == 'roster'
+                            and (notice['users'] or not re.fullmatch(r'[^\r\n]+:[^\r\n]+', notice['text']))):
+                        raise ValueError('等车参赛名单格式错误')
                 if state['version'] == 2:
                     if (not isinstance(room.get('next_refresh'), (int, float))
                             or not math.isfinite(room['next_refresh'])
@@ -352,10 +359,10 @@ class WaitingQueues:
         return self.state['rooms'][self.key(scope)]
 
     @staticmethod
-    def notify(room, text, users, *, plain=False, after=None, expires_at=None):
+    def notify(room, text, users, *, message_format='markdown', after=None, expires_at=None):
         notice = {'id': uuid4().hex, 'text': text,
                   'users': list(users), 'retry_at': 0,
-                  'format': 'text' if plain else 'markdown',
+                  'format': message_format,
                   'names': {uid: (member['name'] or f'车友{uid[-4:]}')
                             for uid, member in users.items()} if isinstance(users, dict) else {}}
         if after is not None:
@@ -473,7 +480,7 @@ class WaitingQueues:
                 continue
             if reserve_reply and self.can_reply(room) and room['reply_seq'] == 3:
                 break
-            plain = notice.get('format') == 'text'
+            plain = notice.get('format') in ('text', 'roster')
             # 原生标签由 QQ 显示本群名称；不能再拼接缓存昵称或“填入指令”标签。
             labels = ' '.join(mention(uid) for uid in dict.fromkeys(notice['users']))
             text = (labels + '\n' if labels else '') + notice['text']
@@ -498,15 +505,42 @@ class WaitingQueues:
                 with self.edit():
                     room['outbox'] = [n for n in room['outbox'] if n['id'] != notice['id']]
 
-    async def panel(self, scope, room, car=None, *, call_all=False, status=''):
-        role_names = {}
-        openids = {uid for car in room['cars'] for uid in car['members']}
-        if openids and self.role_names:
+    async def resolve_roster(self, scope, openids):
+        if openids and self.roster:
             try:
-                role_names = await asyncio.wait_for(self.role_names(scope, openids), timeout=ROLE_LOOKUP_TIMEOUT)
+                return await asyncio.wait_for(self.roster(scope, openids), timeout=ROLE_LOOKUP_TIMEOUT)
             except Exception as exc:
                 if self.log:
-                    self.log.warning('QQ 官方等车角色名查询失败，使用原群昵称：%s', type(exc).__name__)
+                    self.log.warning('QQ 官方等车队伍资料查询失败，使用原群昵称：%s', type(exc).__name__)
+        return '', {}
+
+    async def queue_departure(self, scope, room, args, uid):
+        if len(args) not in (1, 2) or not re.fullmatch(r'[1-9][0-9]{4,11}', args[-1]):
+            raise ValueError('用法喵：/发送群号 群号')
+        car, late = self.departure(room, args[0] if len(args) == 2 else None, uid)
+        members = car['members']
+        if uid not in members:
+            raise ValueError('只有本车成员可以发送群号喵。')
+        if not late and len(members) < 3:
+            raise ValueError(f'{car["number"]}号车当前只有 {len(members)} 人，满 3 人后才能发送群号喵。')
+
+        team, role_names = await self.resolve_roster(scope, set(members))
+        label = ' '.join(team.splitlines()).strip() or '参赛成员'
+        names = [format_roster_name(member_name(user, member, role_names)) for user, member in members.items()]
+        roster = f'{label}:{" ".join(names)}'
+        others = {user: member for user, member in members.items() if user != uid}
+        with self.edit():
+            if late:
+                del room['late_cars'][car['id']]
+            else:
+                room['cars'].remove(car)
+            notice_id = self.notify(room, f'{car["number"]}号车发车啦！\n快来集合喵～', others)
+            group_number_id = self.notify(room, args[-1], [], message_format='text', after=notice_id)
+            self.notify(room, roster, [], message_format='roster', after=group_number_id)
+
+    async def panel(self, scope, room, car=None, *, call_all=False, status=''):
+        openids = {uid for car in room['cars'] for uid in car['members']}
+        _, role_names = await self.resolve_roster(scope, openids)
         now = self.clock()
         sections = ['<qqbot-at-everyone />\n来打友谊喵！发送 /友谊等车 查看或创建队伍，一起接友谊～'] if call_all else []
         sections.append('**友谊等车**')
@@ -519,7 +553,7 @@ class WaitingQueues:
             title = f'**{label} · {len(car["members"])}人** ' + input_text('/进队等车 ' + car['id'], '进队等车')
             members = []
             for uid, member in car['members'].items():
-                name = role_names.get(uid) or member['name'] or f'车友{uid[-4:]}'
+                name = member_name(uid, member, role_names)
                 waited = max(0, int(now - member['joined_at']))
                 members.append(f'{avatar(scope[1], uid)} {input_text("@" + name + " ", name)} '
                                f'{waited // 60}:{waited % 60:02}')
@@ -605,6 +639,12 @@ class WaitingQueues:
                         room['bindings'][uid] = binding
                     await self.emit(scope, room, f'账号已关联「{safe(query)}」啦喵。')
                     return
+                if action == '人齐了发车':
+                    await self.queue_departure(scope, room, args, uid)
+                    await self.flush(scope, room)
+                    if self.can_reply(room) or not msg_id:
+                        await self.panel(scope, room)
+                    return
                 status = ''
                 with self.edit():
                     if action in ('等车', '蹲车', '再开一车', '我也要等车'):
@@ -664,22 +704,6 @@ class WaitingQueues:
                                 raise ValueError('只有本车成员可以解散队伍喵。')
                             room['cars'].remove(car)
                             self.notify(room, f'{car["number"]}号车已解散喵。', car['members'])
-                    elif action == '人齐了发车':
-                        if len(args) not in (1, 2) or not re.fullmatch(r'[1-9][0-9]{4,11}', args[-1]):
-                            raise ValueError('用法喵：/发送群号 群号')
-                        car, late = self.departure(room, args[0] if len(args) == 2 else None, uid)
-                        if uid not in car['members']:
-                            raise ValueError('只有本车成员可以发送群号喵。')
-                        if not late and len(car['members']) < 3:
-                            raise ValueError(f'{car["number"]}号车当前只有 {len(car["members"])} 人，满 3 人后才能发送群号喵。')
-                        if late:
-                            del room['late_cars'][car['id']]
-                        else:
-                            room['cars'].remove(car)
-                        others = {user: member for user, member in car['members'].items() if user != uid}
-                        notice_id = self.notify(room, f'{car["number"]}号车发车啦！\n'
-                                               '快来集合喵～', others)
-                        self.notify(room, args[-1], [], plain=True, after=notice_id)
                     else:
                         raise ValueError('请用 /等车帮助 查看指令喵。')
                 room = self.room(scope)

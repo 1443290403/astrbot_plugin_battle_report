@@ -4059,9 +4059,9 @@ def test_waiting_identity_request_preserves_spaces_and_does_not_claim_before_con
     obj.db.bind_player_to_user.assert_not_awaited()
 
 
-def test_waiting_role_names_require_group_team(official_waiting):
+def test_waiting_roster_requires_group_team(official_waiting):
     obj, _, _, _ = official_waiting
-    assert asyncio.run(obj._waiting_role_names(('p', 'app', 'g'), {'u'})) == {}
+    assert asyncio.run(obj._waiting_roster(('p', 'app', 'g'), {'u'})) == ('', {})
     obj.db.get_official_role_names.assert_not_awaited()
 
 
@@ -4330,8 +4330,11 @@ def test_waiting_group_number_uses_plain_api_payload_even_when_template_configur
         group_openid='group-openid', msg_type=0, content='123456789', msg_id='incoming', msg_seq=2)
 
 
-def test_official_departure_posts_real_mentions_then_plain_group_number(official_waiting):
+def test_official_departure_posts_real_mentions_then_plain_group_number_and_roster(official_waiting):
     obj, ev, api, _ = official_waiting
+    obj.db.get_group_home.side_effect = {'12345': 'KC'}.get
+    obj.db.get_official_group_qq.return_value = '12345'
+    obj.db.get_official_role_names.return_value = {'u1': '红莲', 'u2': '摇篮曲', 'u3': '傀儡'}
     async def scenario():
         for i, (uid, text) in enumerate([('u1', '/友谊等车'), ('u2', '/进队等车'),
                                          ('u3', '/进队等车'), ('u1', '/发送群号 123456789')]):
@@ -4340,11 +4343,12 @@ def test_official_departure_posts_real_mentions_then_plain_group_number(official
             ev.message_obj.message_id = str(i)
             await obj.official_queue_cmd(ev)
         calls = api.post_group_message.await_args_list
-        numbers = [i for i, c in enumerate(calls) if c.kwargs['msg_type'] == 0]
-        assert len(numbers) == 1
-        number = calls[numbers[0]].kwargs
-        assert number['content'] == '123456789' and 'markdown' not in number and 'keyboard' not in number
-        notice = calls[numbers[0] - 1].kwargs['markdown']['content']
+        number_index, roster_index = [i for i, c in enumerate(calls) if c.kwargs['msg_type'] == 0]
+        assert roster_index == number_index + 1
+        number, roster = calls[number_index].kwargs, calls[roster_index].kwargs
+        assert number['content'] == '123456789' and roster['content'] == 'KC:红莲 摇篮曲 傀儡'
+        assert all('markdown' not in message and 'keyboard' not in message for message in (number, roster))
+        notice = calls[number_index - 1].kwargs['markdown']['content']
         assert '发车啦' in notice and '123456789' not in notice
         assert '<qqbot-at-user id="u2" />' in notice and '<qqbot-at-user id="u3" />' in notice
     asyncio.run(scenario())

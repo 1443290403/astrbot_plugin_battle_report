@@ -71,6 +71,15 @@ def single_name(text: str) -> str:
     return text.strip()
 
 
+def format_roster_name(name: str) -> str:
+    """Keep a displayed member name on one line and parseable as one roster entry."""
+    name = ' '.join(name.splitlines()).strip()
+    if name[:1] in _QUOTES or any(char.isspace() or char in _COMMAS for char in name):
+        escaped = name.replace('\\', '\\\\').replace('"', '\\"')
+        return f'"{escaped}"'
+    return name
+
+
 def parse_managed_ids(text: str) -> tuple[list[str], str]:
     """管理ID：最后一个参数是角色名，其余为逗号分隔 ID（兼容旧的裸空格 ID）。"""
     args = parse_command_args(text, split_commas=True)
