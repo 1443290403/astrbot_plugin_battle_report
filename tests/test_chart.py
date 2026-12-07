@@ -366,7 +366,7 @@ def test_panel_none_matches_omitted(tmp_path):
     assert (a.width, a.height) == (b.width, b.height) == (c.width, c.height)
 
 
-def test_victorian_border_frames_all_chart_outputs_with_unbroken_lower_rules(tmp_path, monkeypatch):
+def test_victorian_border_frames_all_chart_outputs_with_one_rule_and_clear_outer_margin(tmp_path, monkeypatch):
     cells = build_ranking_cells(_rows())
     points = [{"date": "2026-12-01", "win_rate": 60, "total": 10}]
 
@@ -388,10 +388,11 @@ def test_victorian_border_frames_all_chart_outputs_with_unbroken_lower_rules(tmp
             for side in ((0, 0, width, 16), (0, height - 16, width, height),
                          (0, 32, 16, height - 32), (width - 16, 32, width, height - 32)):
                 assert difference.crop(side).getbbox() is not None
+            assert difference.getbbox() == (10, 9, width - 10, height - 9)
             assert difference.crop((34, 34, width - 34, height - 34)).getbbox() is None
             for y in range(height - 31, height):
                 center = (width // 2 - 40, y, width // 2 + 40, y + 1)
-                assert (difference.crop(center).getbbox() is not None) == (y in (height - 7, height - 16))
+                assert (difference.crop(center).getbbox() is not None) == (y == height - 16)
 
 
 @pytest.mark.parametrize("max_rows", [1, None])

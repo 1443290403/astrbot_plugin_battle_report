@@ -45,7 +45,6 @@ _INK = "#253744"
 _MUTED_INK = "#565f61"
 _ACCENT_INK = "#365b70"
 _GAMES_INK = "#826b48"
-_FRAME_LINE = "#77848d"
 _FRAME_HAIRLINE = "#a5a7a3"
 _TEAM_BG = "#eee6d5"
 _HEADER_BG = "#f1ebdf"
@@ -57,14 +56,13 @@ _BORDER = "#c9bda5"
 
 
 def _draw_victorian_border(image) -> None:
-    """绘制双线信笺边框和四角卷叶纹。"""
+    """用细线连接四角卷叶纹，形成信笺边框。"""
     from PIL import Image, ImageDraw, ImageOps
 
     width, height = image.size
     if width < 160 or height < 90:
         return
     draw = ImageDraw.Draw(image)
-    draw.rectangle((6, 6, width - 7, height - 7), outline=_FRAME_LINE)
     try:
         with Image.open(_VICTORIAN_CORNER) as ornament:
             corner = ornament.convert("RGBA")
