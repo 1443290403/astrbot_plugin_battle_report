@@ -27,6 +27,10 @@ HANDLER_COMMANDS = {
     "unbind_id": "解绑ID",
     "admin_id": "管理ID",
     "my_record": "我的战绩",
+    "bind_mc": "绑定MC",
+    "unbind_mc": "解绑MC",
+    "my_mc": "我的MC",
+    "query_mc": "MC",
     "rename_me": "改名",
     "set_auto_record": "自动记录",
     "auto_record_score": "自动记录",
@@ -105,6 +109,14 @@ COMMAND_ALIASES = {
     "/管理ID": "管理ID",
     "我的战绩": "我的战绩",
     "/我的战绩": "我的战绩",
+    "绑定MC": "绑定MC",
+    "/绑定MC": "绑定MC",
+    "解绑MC": "解绑MC",
+    "/解绑MC": "解绑MC",
+    "我的MC": "我的MC",
+    "/我的MC": "我的MC",
+    "MC": "MC",
+    "/MC": "MC",
     "改名": "改名",
     "/改名": "改名",
     "自动记录": "自动记录",
@@ -172,7 +184,10 @@ DEFAULT_COMMANDS = {
     'aiocqhttp': tuple(c for c in COMMANDS if c not in QUEUE_COMMANDS.values() or c == '呼叫全体'),
     'other': tuple(c for c in COMMANDS if c not in QUEUE_COMMANDS.values() and c not in ONEBOT_ONLY),
 }
-LEGACY_ONEBOT_DEFAULTS = tuple(command for command in DEFAULT_COMMANDS['aiocqhttp'] if command not in SUPERPRE_COMMANDS)
+MC_COMMANDS = frozenset({"绑定MC", "解绑MC", "我的MC", "MC"})
+PRE_MC_DEFAULTS = {kind: tuple(c for c in commands if c not in MC_COMMANDS)
+                   for kind, commands in DEFAULT_COMMANDS.items()}
+LEGACY_ONEBOT_DEFAULTS = tuple(c for c in PRE_MC_DEFAULTS['aiocqhttp'] if c not in SUPERPRE_COMMANDS)
 
 
 def handler_command(handler):

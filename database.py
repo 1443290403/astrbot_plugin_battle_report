@@ -35,7 +35,7 @@ except ImportError:  # 单元测试以顶层模块方式导入 database
     )
     from friendly_audit import friendly_date_projection, friendly_side
 
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 
 _DB_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
@@ -543,6 +543,16 @@ class Database:
                         created_at BIGINT NOT NULL,
                         PRIMARY KEY (appid, openid),
                         UNIQUE KEY uk_official_group (appid, group_id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"""
+                )
+                # v24：本人的 MC 快捷查询列表与参赛 ID、角色归属分表存放。
+                await cur.execute(
+                    """CREATE TABLE IF NOT EXISTS mc_bindings (
+                        home_team VARCHAR(64) NOT NULL,
+                        owner_id VARCHAR(192) COLLATE utf8mb4_bin NOT NULL,
+                        mc_id VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+                        created_at BIGINT NOT NULL,
+                        PRIMARY KEY (home_team, owner_id, mc_id)
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"""
                 )
                 if current < SCHEMA_VERSION:
@@ -1146,6 +1156,31 @@ class Database:
             )
             await cur.execute("SELECT id, name, qq_id FROM users WHERE id = %s", (uid,))
             return "ok", await cur.fetchone()
+
+    async def get_mc_ids(self, home_team: str, owner_id: str) -> list[str]:
+        rows = await self._query(
+            "SELECT mc_id FROM mc_bindings WHERE home_team=%s AND owner_id=%s ORDER BY created_at,mc_id",
+            (home_team, owner_id),
+        )
+        return [row["mc_id"] for row in rows]
+
+    async def bind_mc_id(self, home_team: str, owner_id: str, mc_id: str) -> bool:
+        try:
+            await self._execute(
+                "INSERT INTO mc_bindings (home_team,owner_id,mc_id,created_at) VALUES (%s,%s,%s,%s)",
+                (home_team, owner_id, mc_id, int(time.time())),
+            )
+        except IntegrityError as exc:
+            if exc.args[0] == _DUP_ENTRY:
+                return False
+            raise
+        return True
+
+    async def unbind_mc_id(self, home_team: str, owner_id: str, mc_id: str) -> bool:
+        return bool(await self._execute(
+            "DELETE FROM mc_bindings WHERE home_team=%s AND owner_id=%s AND mc_id=%s",
+            (home_team, owner_id, mc_id),
+        ))
 
     async def get_user_by_qq(self, home_team: str, qq_id: str) -> dict | None:
         """按 战队+QQ 查找用户。"""

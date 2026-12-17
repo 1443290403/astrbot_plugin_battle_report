@@ -330,6 +330,86 @@ def _wrap_card_text(text: str, font, width: int) -> list[str]:
     return lines
 
 
+def make_mc_image(report, out_path: Path) -> Path:
+    """MC 竞技场信笺。按对局先后绘制本人赛后 D.P，胜率直接取同一份统计。"""
+    from PIL import Image, ImageDraw
+
+    width, pad = 960, 56
+    title, value = _load_font(44, True, serif=True), _load_font(32, True)
+    head, body, small = _load_font(26, True), _load_font(23), _load_font(20)
+    names = _wrap_card_text(report.name, title, 560)
+    top = 204 + 60 * (len(names) - 1)
+    points = report.history.points
+    note = report.history.note or ("本月按北京时间统计，平局计入总场次。" if points else "暂无竞技场对局记录。")
+    notes = _wrap_card_text(note, small, width - pad * 2)
+    bottom = top + 185 + (360 if points else 0)
+    height = bottom + len(notes) * 30 + 78
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with Image.new("RGB", (width, height), _LETTER_PAPER) as image:
+        draw = ImageDraw.Draw(image)
+        _draw_victorian_border(image)
+
+        def label(x, y, text, font=body, color=_INK, anchor="lm", limit=None):
+            if limit and font.getlength(text) > limit:
+                font = _load_font(max(14, int(font.size * limit / font.getlength(text))), True)
+            draw.text((x, y), text, font=font, fill=color, anchor=anchor)
+
+        label(pad, 62, "MYCARD   /   竞技场", head, _ACCENT_INK)
+        label(width-pad, 62, f"排行  ·  {report.rank}", body, _GAMES_INK, "rm")
+        for i, line in enumerate(names):
+            label(pad, 123 + 60*i, line, title)
+        label(pad, top-30, f"{report.as_of:%Y 年 %m 月}    ·    北京时间", small, _MUTED_INK)
+        label(width-pad, 123, f"{report.profile.dp:g}", _load_font(54, True), _ACCENT_INK, "rm", 190)
+        label(width-pad, 172, "当前 D.P", small, _MUTED_INK, "rm")
+
+        xs = [pad + (width - 2*pad) * (i + 0.5)/5 for i in range(5)]
+        for i, cells in enumerate([("竞技战绩", "胜场", "负场", "平场", "胜率"), *report.rows]):
+            y = top + i*60
+            draw.rectangle((pad, y, width-pad, y+60), fill=(_SUMMARY_HEAD, _TABLE_PAPER, _ROW_STRIPE)[i])
+            draw.line((pad, y, width-pad, y), fill=_BORDER if i == 0 else _ROW_LINE)
+            for col, text in enumerate(cells):
+                font = body if i == 0 or col == 0 else value
+                color = _ACCENT_INK if col == 4 else (_MUTED_INK if i == 0 else _INK)
+                label(xs[col], y+30, text, font, color, "mm", 155)
+        draw.line((pad, top+180, width-pad, top+180), fill=_BORDER)
+
+        if points:
+            y = top + 231
+            label(pad, y, "D.P 走势", head, _ACCENT_INK)
+            label(width-pad, y, f"最近 {len(points)} 场  ·  赛后积分", small, _MUTED_INK, "rm")
+            left, right, high, low = pad+90, width-pad-30, y+48, y+260
+            values = [v for _, v in points]
+            scale = max(5, 5 * ceil((max(values) - min(values))/15))
+            baseline = 5 * round(((min(values) + max(values))/2 - 2*scale) / 5)
+            for i in range(5):
+                yy = low - (low-high)*i/4
+                label(left-15, yy, str(baseline + i*scale), small, _MUTED_INK, "rm", 72)
+                draw.line((left, yy, right, yy), fill=_ROW_LINE if i else _FRAME_HAIRLINE)
+            xy = [(left+(right-left)*(i/(len(values)-1) if len(values)>1 else 0.5),
+                   low-(v-baseline)*(low-high)/(4*scale)) for i, v in enumerate(values)]
+            if len(xy) > 1:
+                with Image.new("L", (width*3, (low-high+16)*3)) as mask:
+                    ImageDraw.Draw(mask).line([(round(x*3), round((yy-high+8)*3)) for x, yy in xy],
+                                              fill=255, width=11, joint="curve")
+                    with mask.resize((width, low-high+16), Image.Resampling.LANCZOS) as line:
+                        image.paste(_ACCENT_INK, (0, high-8, width, low+8), line)
+            for i, (x, yy) in enumerate(xy):
+                if i == len(xy)-1 or len(xy) <= 24:
+                    r = 7 if i == len(xy)-1 else 4
+                    draw.ellipse((x-r, yy-r, x+r, yy+r), fill=_GAMES_INK if r == 7 else _ACCENT_INK)
+            ticks = min(6, len(points))
+            for i in range(ticks):
+                j = round(i*(len(points)-1)/max(1, ticks-1))
+                label(xy[j][0], low+25, f"第{j+1}场", small, _MUTED_INK, "mm")
+
+        for i, line in enumerate(notes):
+            label(pad, bottom+16+i*30, line, small, _GAMES_INK if report.history.note else _MUTED_INK)
+        label(width-pad, height-44, f"数据时间  {report.as_of:%Y-%m-%d %H:%M}", small, _MUTED_INK, "rm")
+        image.save(out_path)
+    return out_path.resolve()
+
+
 def make_record_images(title: str, home_team: str, period: str,
                        metrics: list[tuple[str, str]], points: list[dict], out_path: Path,
                        *, team: bool = False, players: list[str] | None = None,

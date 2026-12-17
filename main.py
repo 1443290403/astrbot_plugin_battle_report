@@ -21,6 +21,7 @@ from collections import defaultdict, deque
 from contextlib import aclosing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from itertools import product
 from pathlib import Path
 from uuid import uuid4
 
@@ -42,6 +43,7 @@ from .queue_callback import QueueCallbackHooks, callback_identity, mapped_group,
 from .command_args import parse_command_args, parse_managed_ids, single_name
 from .command_guard import command_candidates, is_command_message, message_text as command_message_text
 from . import platform_policy
+from .mc_arena import MCClient, MCError
 from .request_review import ReviewInbox, invite_card_payload, parse_decision, request_payload
 from .lineup import _int_to_cn, format_duel_results, format_raid_results
 from .battle_report_parser import (
@@ -382,13 +384,13 @@ _USAGE_BROADCAST = "用法喵：通告 <内容>\n　或：通告 <群号/QQ号>\
 _GROUP_DISABLED = "🚫 群 {} 已经禁用插件功能喵。"
 
 
-def _id_aliases(prefix: str) -> set[str]:
+def _letter_aliases(prefix: str, letters: str = "ID") -> set[str]:
     """AstrBot 逐字匹配指令，兼容已剥离和仍保留斜杠的消息。"""
     return {
-        slash + prefix + suffix
+        slash + prefix + "".join(suffix)
         for slash in ("", "/")
-        for suffix in ("ID", "Id", "iD", "id")
-    } - {prefix + "ID"}
+        for suffix in product(*((letter.upper(), letter.lower()) for letter in letters))
+    } - {prefix + letters}
 
 
 def _strip_command(raw: str, cmds: tuple[str, ...]) -> str:
@@ -483,7 +485,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.41.5")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.42.0")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -506,6 +508,8 @@ class BattleReportPlugin(Star):
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self._superpre = SuperPrePackages(self.data_dir / "superpre")
         self._migrate_superpre_defaults()
+        self._migrate_mc_defaults()
+        self._mc = MCClient()
         self._install_platform_permissions()
         self._comparison_webui = None
         self._standalone_frontend = None
@@ -561,6 +565,31 @@ class BattleReportPlugin(Star):
             marker.touch()
         except Exception:
             logger.exception("同步旧版 OneBot 默认先行包权限失败")
+
+    def _migrate_mc_defaults(self):
+        """只更新与旧版出厂配置完全相同的平台勾选，保留手动配置及连接专属规则。"""
+        save = getattr(self.config, "save_config", None)
+        marker = self.data_dir / "mc-defaults-v1"
+        if not callable(save) or marker.exists():
+            return
+        changed = []
+        try:
+            defaults = self.config.get("platform_command_defaults", {})
+            for kind in ("aiocqhttp", "other"):
+                rule = defaults.get(kind, {}) if isinstance(defaults, dict) else {}
+                if not isinstance(rule, dict) or rule.get("mode") != "仅开放勾选指令":
+                    continue
+                old = rule.get("allowed_commands")
+                if old == list(platform_policy.PRE_MC_DEFAULTS[kind]):
+                    changed.append((rule, old))
+                    rule["allowed_commands"] = list(platform_policy.DEFAULT_COMMANDS[kind])
+            if changed:
+                save()
+            marker.touch()
+        except Exception:
+            for rule, old in changed:
+                rule["allowed_commands"] = old
+            logger.exception("同步 MC 默认指令权限失败")
 
     @staticmethod
     async def _announce_superpre(event: AstrMessageEvent, message: str):
@@ -781,6 +810,8 @@ class BattleReportPlugin(Star):
             logger.warning(f"设置 /第N轮 显示名失败: {e}")
 
     async def terminate(self):
+        if getattr(self, "_mc", None):
+            await self._mc.close()
         hooks = getattr(self, '_queue_callback_hooks', None)
         if hooks:
             try:
@@ -1976,7 +2007,7 @@ class BattleReportPlugin(Star):
             return err
         return await self._check_enabled(event)
 
-    async def _require_home(self, event) -> tuple[str | None, str | None]:
+    async def _require_home(self, event, *, main_only=False) -> tuple[str | None, str | None]:
         """检查战队与明确设置的群属性；缺项返回可操作的开通流程。
 
         战队解析只有这一条路径：**必须本群已绑定**，没有配置兜底（v1.13.0 起
@@ -1990,6 +2021,8 @@ class BattleReportPlugin(Star):
         if not group_id:
             return _NEED_GROUP, None
         home, role = await self._get_group_settings(group_id, self._official_appid(event))
+        if main_only and role != help_guide.MAIN_GROUP:
+            return "MC 指令只能在战队主群使用喵。", None
         if not home or role is None:
             return help_guide.render_setup_guide(home, role), None
         return None, home
@@ -2006,7 +2039,7 @@ class BattleReportPlugin(Star):
                 role = role or linked_role
         return home, role
 
-    @filter.command("我的ID", alias=_id_aliases("我的"))
+    @filter.command("我的ID", alias=_letter_aliases("我的"))
     async def auth(self, event: AstrMessageEvent):
         """查看/确认自己的用户身份"""
         err, home = await self._require_home(event)
@@ -2024,7 +2057,7 @@ class BattleReportPlugin(Star):
             f"📌 已绑参赛ID：{'、'.join(players) if players else '（无）'}"
         )
 
-    @filter.command("查ID", alias=_id_aliases("查"))
+    @filter.command("查ID", alias=_letter_aliases("查"))
     async def search_id(self, event: AstrMessageEvent, keyword: str = ""):
         """模糊查询本战队参赛ID"""
         err, home = await self._require_home(event)
@@ -2052,7 +2085,7 @@ class BattleReportPlugin(Star):
             lines.append(f"{s['player']} {mark}")
         yield event.plain_result("\n".join(lines))
 
-    @filter.command("绑定ID", alias=_id_aliases("绑定"))
+    @filter.command("绑定ID", alias=_letter_aliases("绑定"))
     async def bind_id(self, event: AstrMessageEvent):
         """批量将参赛ID绑定到自己的用户（或认领已有用户）"""
         err, home = await self._require_home(event)
@@ -2081,7 +2114,7 @@ class BattleReportPlugin(Star):
             lines.append(msg)
         yield event.plain_result("\n".join(lines))
 
-    @filter.command("解绑ID", alias=_id_aliases("解绑"))
+    @filter.command("解绑ID", alias=_letter_aliases("解绑"))
     async def unbind_id(self, event: AstrMessageEvent):
         """批量解除参赛ID绑定：自己的或管理/群主操作"""
         err, home = await self._require_home(event)
@@ -2141,7 +2174,7 @@ class BattleReportPlugin(Star):
             raise ValueError("参赛ID不能为空喵。")
         return names
 
-    @filter.command("管理ID", alias=_id_aliases("管理"))
+    @filter.command("管理ID", alias=_letter_aliases("管理"))
     async def admin_id(self, event: AstrMessageEvent):
         """管理/群主：查看/批量绑定本战队参赛ID（逗号分隔）"""
         err, home = await self._require_home(event)
@@ -2185,6 +2218,109 @@ class BattleReportPlugin(Star):
             await self.db.bind_player_to_user(home, p, uid)
             lines.append(f"✅ 参赛ID「{p}」绑到用户「{username}」上啦喵～")
         yield event.plain_result("\n".join(lines))
+
+    @filter.command("绑定MC", alias=_letter_aliases("绑定", "MC"))
+    async def bind_mc(self, event: AstrMessageEvent):
+        """绑定本人的 MC ID，仅主群可用。"""
+        async for result in self._mc_command(event, "绑定MC"):
+            yield result
+
+    @filter.command("解绑MC", alias=_letter_aliases("解绑", "MC"))
+    async def unbind_mc(self, event: AstrMessageEvent):
+        """从自己的查询列表移除一个 MC ID。"""
+        async for result in self._mc_command(event, "解绑MC"):
+            yield result
+
+    @filter.command("我的MC", alias=_letter_aliases("我的", "MC"))
+    async def my_mc(self, event: AstrMessageEvent):
+        """查看本人已绑定的 MC 账号。"""
+        async for result in self._mc_command(event, "我的MC"):
+            yield result
+
+    @filter.command("MC", alias=_letter_aliases("", "MC"))
+    async def query_mc(self, event: AstrMessageEvent):
+        """查询任意 MC ID 的竞技战绩与 D.P 走势。"""
+        async for result in self._mc_command(event, "MC"):
+            yield result
+
+    async def _mc_command(self, event, command):
+        try:
+            err, home = await self._require_home(event, main_only=True)
+            if err:
+                yield event.plain_result(err)
+                return
+            platform = getattr(event, "get_platform_name", lambda: "aiocqhttp")()
+            connection = getattr(event, "get_platform_id", lambda: "")()
+            group = (platform, connection, str(event.get_group_id()))
+            payload = _strip_command(event.get_message_str(), (command, "/" + command))
+            if command != "MC":
+                owner = await self._identity_qq(event)
+                if not owner:
+                    yield event.plain_result("请先关联原 QQ，再管理自己的 MC ID 喵。")
+                    return
+                if platform not in QUEUE_PLATFORMS and platform != "aiocqhttp":
+                    owner = f"{platform}:{owner}"
+            if command == "我的MC":
+                names = await self.db.get_mc_ids(home, owner)
+                if not names:
+                    yield event.plain_result("你还没有绑定 MC ID，用 /绑定MC 名字 添加喵。")
+                    return
+                if payload and (not payload.isdecimal() or len(payload) > 6):
+                    yield event.plain_result("用 /我的MC 查看自己的账号，后面可加页码喵。")
+                    return
+                page = int(payload or "1")
+                pages = (len(names) + 4) // 5
+                if not 1 <= page <= pages:
+                    yield event.plain_result(f"你的 MC 账号共 {pages} 页，请选择有效页码喵。")
+                    return
+                names = names[(page - 1) * 5:page * 5]
+                if pages > 1:
+                    yield event.plain_result(f"MC 账号第 {page}/{pages} 页，用 /我的MC 页码 翻页喵。")
+            else:
+                try:
+                    name = single_name(payload)
+                except ValueError as exc:
+                    yield event.plain_result(str(exc))
+                    return
+                if not name or len(name) > 64 or name != name.strip() or not name.isprintable():
+                    yield event.plain_result(f"请用 /{command} 名字，MC ID 限 1 至 64 个可见字符喵。")
+                    return
+                if command == "解绑MC":
+                    removed = await self.db.unbind_mc_id(home, owner, name)
+                    message = f"已解绑 MC「{name}」喵。" if removed else f"你没有绑定 MC「{name}」喵。"
+                    yield event.plain_result(message)
+                    return
+                if command == "绑定MC":
+                    if name in await self.db.get_mc_ids(home, owner):
+                        yield event.plain_result(f"你已绑定 MC「{name}」，用 /我的MC 查询喵。")
+                        return
+                    await self._mc.profile(name, group=group)
+                    added = await self.db.bind_mc_id(home, owner, name)
+                    label = "绑定成功" if added else "已绑定"
+                    yield event.plain_result(f"MC「{name}」{label}，用 /我的MC 查询喵。")
+                    return
+                names = [name]
+
+            if any(not self._mc.has_report(name) for name in names):
+                yield event.plain_result("正在查询 MC 竞技场，已按群排队，请稍候喵。")
+            for name in names:
+                try:
+                    report = await self._mc.report(name, group=group)
+                except MCError as exc:
+                    yield event.plain_result(f"MC「{name}」{exc}")
+                    continue
+                try:
+                    path = self.data_dir / "records" / f"mc_{uuid4().hex}.png"
+                    await asyncio.to_thread(chart.make_mc_image, report, path)
+                    yield event.chain_result([Image.fromFileSystem(str(path))])
+                except Exception:
+                    logger.exception("MC 战绩图片生成失败，回退文字")
+                    yield event.plain_result(report.text())
+        except MCError as exc:
+            yield event.plain_result(str(exc))
+        except Exception:
+            logger.exception("MC 账号操作失败")
+            yield event.plain_result("MC 账号操作失败，请稍后再试喵。")
 
     @filter.command("我的战绩", alias={"/我的战绩"})
     async def my_record(self, event: AstrMessageEvent):

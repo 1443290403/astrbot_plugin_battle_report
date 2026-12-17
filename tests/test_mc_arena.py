@@ -1,0 +1,254 @@
+"""全部使用内存 HTTP 传输和模拟时钟，不访问 MC 服务。"""
+
+import asyncio
+from datetime import datetime, timedelta
+
+import httpx
+import pytest
+from PIL import Image
+
+import chart
+import mc_arena as mc
+
+NOW = datetime(2026, 12, 17, 18, 0, tzinfo=mc.BEIJING)
+USER = {"pt": 1368, "arena_rank": "123", "athletic_win": 63, "athletic_lose": 36,
+        "athletic_draw": 1, "athletic_all": 100, "athletic_wl_ratio": "63.00",
+        "entertain_win": 350, "exp_rank": 2}
+
+
+def game(start, name="陆枫", side="a", winner="陆枫", dp=1288.25):
+    return {"usernamea": name if side == "a" else "对手",
+            "usernameb": name if side == "b" else "对手",
+            "type": "athletic", "winner": winner, "start_time": start,
+            "pta_ex": 999, "ptb_ex": 998, "pta": dp if side == "a" else 800,
+            "ptb": dp if side == "b" else 900}
+
+
+class Stub:
+    def __init__(self, callback):
+        self.now = 0
+        self.calls = []
+        self.callback = callback
+        self.active = 0
+        self.client = mc.MCClient(transport=httpx.MockTransport(self.handle),
+                                  clock=lambda: self.now, sleep=self.sleep)
+
+    async def sleep(self, seconds):
+        self.now += seconds
+        await asyncio.sleep(0)
+
+    async def handle(self, request):
+        assert self.active == 0
+        assert request.method == "GET" and str(request.url).startswith(mc.BASE_URL)
+        if self.calls:
+            assert self.now >= self.calls[-1][0] + 0.5 + mc.MIN_INTERVAL
+        self.active += 1
+        path, params = request.url.path.split("/")[-1], dict(request.url.params)
+        self.calls.append((self.now, path, params))
+        self.now += 0.5
+        try:
+            result = self.callback(path, params)
+            if asyncio.iscoroutine(result):
+                result = await result
+            if isinstance(result, httpx.Response):
+                return result
+            return httpx.Response(200, json=result)
+        finally:
+            self.active -= 1
+
+
+def test_athletic_profile_uses_official_ratio_and_detects_missing_player():
+    profile = mc.parse_profile(USER)
+    assert (profile.dp, profile.rank, profile.results.cells()) == (1368, 123, ("63", "36", "1", "63.00%"))
+    with pytest.raises(mc.MCNotFound):
+        mc.parse_profile(dict(pt=1000, arena_rank=0, athletic_win=0, athletic_lose=0))
+    with pytest.raises(ValueError):
+        mc.parse_profile(dict(USER, pt="nan"))
+    with pytest.raises(KeyError):
+        mc.parse_profile({"error": "bad format"})
+
+
+def test_month_pagination_beijing_boundary_dp_side_and_cache(tmp_path):
+    def respond(path, params):
+        if path == "user":
+            assert params == {"username": "陆枫"}
+            return USER
+        assert params["page_num"] == "100" and params["type"] == "1"
+        if params["page"] == "1":
+            return {"total": 400, "data": [
+                game("2026-12-10T10:00:00Z", side="b", dp=1368.5),
+                game("2026-11-30T16:00:00Z", winner="对手", dp=1339.25),
+                game("2026-12-09T15:00:00Z", winner="none", dp=1350),
+            ]}
+        assert params["page"] == "2"
+        return {"total": 400, "data": [game("2026-11-30T15:59:59Z")]}
+
+    async def run():
+        stub = Stub(respond)
+        client = stub.client
+        await client.profile("陆枫", group="one")
+        report = await client.report("陆枫", group="one", now=NOW)
+        assert report.history.monthly.cells() == ("1", "1", "1", "33.33%")
+        assert [v for _, v in report.history.points] == [1339.25, 1350, 1368.5]
+        assert report.history.points[0][0].day == 1
+        assert len(stub.calls) == 3
+        assert await client.report("陆枫", group="two", now=NOW) == report
+        assert len(stub.calls) == 3
+        assert "第 123 名" in report.text() and "33.33%" in report.text()
+        path = chart.make_mc_image(report, tmp_path/"mc.png")
+        with Image.open(path) as image:
+            assert image.width >= 800 and image.height >= 650
+        stub.now += mc.CACHE_SECONDS + 1
+        await client.report("陆枫", group="one", now=NOW)
+        assert len(stub.calls) == 6
+    asyncio.run(run())
+
+
+def test_more_than_100_this_month_includes_all_games_and_limits_chart():
+    def respond(path, params):
+        if path == "user":
+            return USER
+        start = (int(params["page"])-1)*100
+        return {"total": "111", "data": [
+            game((NOW-timedelta(minutes=i)).isoformat(), dp=1200-i)
+            for i in range(start, min(start+100, 111))]}
+
+    async def run():
+        stub = Stub(respond)
+        report = await stub.client.report("陆枫", group="one", now=NOW)
+        assert report.history.monthly.wins == 111
+        assert len(report.history.points) == 100
+        assert report.history.points[0][1] == 1101 and report.history.points[-1][1] == 1200
+        assert len(stub.calls) == 3
+    asyncio.run(run())
+
+
+def test_no_games_and_month_rollover_are_not_fetch_failures(tmp_path):
+    async def run():
+        stub = Stub(lambda p, args: USER if p == "user" else {"total": 0, "data": []})
+        for date in (NOW, NOW.replace(month=11)):
+            report = await stub.client.report("陆枫", group="one", now=date)
+            assert report.history.monthly.cells() == ("0", "0", "0", "—")
+            assert not report.history.note
+            assert chart.make_mc_image(report, tmp_path/"empty.png").is_file()
+        assert len(stub.calls) == 3
+    asyncio.run(run())
+
+
+def test_distinct_group_queues_are_bounded_and_interleave_without_http_overlap():
+    async def run():
+        ready, release = asyncio.Event(), asyncio.Event()
+
+        async def respond(path, params):
+            if params["username"] == "A0" and path == "user":
+                ready.set()
+                await release.wait()
+            return USER if path == "user" else {"total": 0, "data": []}
+
+        stub = Stub(respond)
+        client = stub.client
+        a = [asyncio.create_task(client.report("A0", group="alpha", now=NOW))]
+        await ready.wait()
+        a += [asyncio.create_task(client.profile(f"A{i}", group="alpha"))
+              for i in range(1, mc.GROUP_CAPACITY)]
+        await asyncio.sleep(0)
+        with pytest.raises(mc.MCError, match="本群"):
+            await client.profile("A-extra", group="alpha")
+        b = asyncio.create_task(client.profile("B", group="beta"))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(*a, b)
+        assert [(path, params["username"]) for _, path, params in stub.calls[:3]] == [
+            ("user", "A0"), ("user", "B"), ("history", "A0")]
+        assert len(stub.calls) == mc.GROUP_CAPACITY + 2
+        assert not client._pending and not client._groups
+    asyncio.run(run())
+
+
+def test_bind_and_cross_group_lookup_coalesce_even_when_a_caller_cancels():
+    async def run():
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def respond(path, params):
+            assert params["username"] == "Ice +&枫"
+            if path == "user":
+                started.set()
+                await release.wait()
+                return USER
+            return {"total": 0, "data": []}
+
+        stub = Stub(respond)
+        client = stub.client
+        task = asyncio.create_task(client.report("Ice +&枫", group="A"))
+        await started.wait()
+        other = asyncio.create_task(client.report("Ice +&枫", group="B"))
+        binding = asyncio.create_task(client.profile("Ice +&枫", group="C"))
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+        assert (await other).profile == await binding
+        assert len(stub.calls) == 2
+        await client.close()
+        with pytest.raises(mc.MCError):
+            await client.report("new", group="C")
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("status,headers,seconds", [
+    (403, {}, 900), (429, {"Retry-After": "1800"}, 1800), (503, {}, 60),
+    (302, {"Location": "https://example.org"}, 60),
+])
+def test_remote_denial_freezes_all_groups_no_retry_or_redirect(status, headers, seconds):
+    async def run():
+        stub = Stub(lambda *_: httpx.Response(status, headers=headers))
+        client = stub.client
+        with pytest.raises(mc.MCError):
+            await client.report("a", group="one")
+        stub.now += seconds - 1
+        with pytest.raises(mc.MCError, match="休息"):
+            await client.profile("b", group="two")
+        assert len(stub.calls) == 1
+        stub.now += 2
+        with pytest.raises(mc.MCError):
+            await client.profile("b", group="two")
+        assert len(stub.calls) == 2
+    asyncio.run(run())
+
+
+def test_no_history_after_not_found_and_negative_cache():
+    async def run():
+        stub = Stub(lambda *_: dict(pt=1000, arena_rank=0, athletic_win=0, athletic_lose=0))
+        for group in ("one", "two"):
+            with pytest.raises(mc.MCNotFound):
+                await stub.client.report("missing", group=group)
+        assert len(stub.calls) == 1
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure", ["empty", "duplicate", "bad_data", "timeout", "limit", "wrong_player"])
+def test_incomplete_history_never_presents_partial_month_as_complete(failure, monkeypatch):
+    def respond(path, params):
+        if path == "user":
+            return USER
+        if params["page"] == "1" or failure == "duplicate":
+            return {"total": 222, "data": [game(NOW.isoformat())]}
+        if failure == "timeout":
+            raise httpx.ReadTimeout("test")
+        if failure == "bad_data":
+            return {"data": "not a list"}
+        if failure == "wrong_player":
+            return {"total": 222, "data": [game(NOW.isoformat(), name="else")]}
+        return {"total": 222, "data": []}
+
+    async def run():
+        if failure == "limit":
+            monkeypatch.setattr(mc, "MAX_PAGES", 1)
+        stub = Stub(respond)
+        report = await stub.client.report("陆枫", group="one", now=NOW)
+        assert report.history.note and report.history.monthly is None
+        assert report.history.points == ((NOW, 1288.25),)
+        assert report.profile.rank == 123 and "本月  — 胜" in report.text()
+        assert len(stub.calls) == (2 if failure == "limit" else 3)
+    asyncio.run(run())

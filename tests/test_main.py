@@ -4524,3 +4524,119 @@ def test_private_login_returns_initial_account_and_keeps_code_when_store_fails(p
         await collect(obj.report_web_login(ev))
         assert '暂未同步' in ev.send.await_args.args[0] and re.search(r'(?m)^[A-HJ-NP-Z2-9]{8}$',ev.send.await_args.args[0])
     asyncio.run(run())
+
+
+@pytest.mark.parametrize('prefix,handler', [
+    ('', 'query_mc'), ('我的', 'my_mc'), ('绑定', 'bind_mc'), ('解绑', 'unbind_mc'),
+])
+def test_mc_commands_registered_case_insensitively_and_restricted_to_main_groups(
+        plugin_module, tmp_path, prefix, handler):
+    obj = plugin(plugin_module, tmp_path)
+    obj._mc = Mock()
+    obj.db.get_mc_ids = AsyncMock()
+    obj.db.bind_mc_id = AsyncMock()
+    obj.db.unbind_mc_id = AsyncMock()
+    fn = getattr(obj, handler)
+    canonical = prefix + 'MC'
+    for slash in ('', '/'):
+        for suffix in ('MC', 'mc', 'Mc', 'mC'):
+            cmd = slash + prefix + suffix
+            assert cmd in {fn.command_name, *fn.aliases}
+            assert plugin_module._message_command(event(cmd + ' AbC')) == canonical
+            assert plugin_module._message_command(event(cmd + 'A')) is None
+
+    for group, role, banned in [('', '主群', False), ('123', '友谊群', False),
+                                ('123', '战报群', False), ('123', None, False), ('123', '主群', True)]:
+        obj.db.get_group_chat_type_setting.return_value = role
+        obj.db.get_group_ban.return_value = banned
+        result = asyncio.run(collect(fn(event('/' + prefix + 'mC MiXeD', group=group))))
+        assert len(result) == 1 and ('群' in result[0] or '私聊' in result[0])
+    assert not obj._mc.mock_calls
+    obj.db.get_mc_ids.assert_not_awaited()
+    obj.db.bind_mc_id.assert_not_awaited()
+    obj.db.unbind_mc_id.assert_not_awaited()
+
+
+def test_mc_binding_self_only_checks_id_and_unbinds_without_network(plugin_module, tmp_path):
+    obj = plugin(plugin_module, tmp_path)
+    obj.db.get_group_chat_type_setting.return_value = '主群'
+    obj.db.get_mc_ids = AsyncMock(return_value=[])
+    obj.db.bind_mc_id = AsyncMock(return_value=True)
+    obj.db.unbind_mc_id = AsyncMock(return_value=True)
+    obj._mc = SimpleNamespace(profile=AsyncMock())
+    ev = event('/绑定mc "MiXeD  Name"')
+    assert '成功' in asyncio.run(collect(obj.bind_mc(ev)))[0]
+    obj.db.bind_mc_id.assert_awaited_once_with('KC', '10001', 'MiXeD  Name')
+    obj.db.get_mc_ids.return_value = ['MiXeD  Name']
+    assert '已绑定' in asyncio.run(collect(obj.bind_mc(ev)))[0]
+    assert '已解绑' in asyncio.run(collect(obj.unbind_mc(event('/解绑Mc "MiXeD  Name"'))))[0]
+    obj.db.unbind_mc_id.assert_awaited_once_with('KC', '10001', 'MiXeD  Name')
+    obj._mc.profile.assert_awaited_once_with('MiXeD  Name', group=('aiocqhttp', '', '100'))
+    obj._mc.profile.side_effect = plugin_module.MCError('没查到这个 MC ID')
+    assert '没查到' in asyncio.run(collect(obj.bind_mc(event('绑定MC 错名'))))[0]
+    assert '请用' in asyncio.run(collect(obj.bind_mc(event('/绑定MC'))))[0]
+    assert obj.db.bind_mc_id.await_count == 1
+
+
+def test_mc_public_lookup_and_multiple_own_ids_with_text_fallback(plugin_module, tmp_path, monkeypatch):
+    obj = plugin(plugin_module, tmp_path)
+    obj.db.get_group_chat_type_setting.return_value = '主群'
+    obj.db.get_mc_ids = AsyncMock(return_value=['Ice', '无效', '红莲'])
+    obj._mc = SimpleNamespace(has_report=lambda name: False, report=AsyncMock())
+    obj._mc.report.return_value = SimpleNamespace(text=lambda: 'D.P 1320 胜率 50%')
+    make = Mock()
+    monkeypatch.setattr(plugin_module.chart, 'make_mc_image', make)
+    out = asyncio.run(collect(obj.query_mc(event('/mC "Ice  Player"'))))
+    assert '正在查询' in out[0] and out[1][0].file.endswith('.png')
+    obj._mc.report.assert_awaited_once_with('Ice  Player', group=('aiocqhttp', '', '100'))
+    obj.db.get_mc_ids.assert_not_awaited()
+    make.side_effect = OSError('missing font')
+    obj._mc.report.side_effect = [obj._mc.report.return_value, plugin_module.MCError('没查到'), obj._mc.report.return_value]
+    out = asyncio.run(collect(obj.my_mc(event('/我的Mc'))))
+    assert 'D.P' in out[1] and '无效' in out[2] and '胜率' in out[3]
+    obj.db.get_mc_ids.assert_awaited_once_with('KC', '10001')
+    assert [c.args[0] for c in obj._mc.report.await_args_list[1:]] == ['Ice', '无效', '红莲']
+    obj.db.get_mc_ids.return_value = []
+    assert '/绑定MC' in asyncio.run(collect(obj.my_mc(event('/我的MC'))))[0]
+
+
+def test_mc_mapped_official_uses_verified_qq_and_main_group_only(plugin_module, tmp_path):
+    obj = plugin(plugin_module, tmp_path)
+    ev = event('/我的mc', group='gid')
+    ev.get_sender_id = lambda: 'openid'
+    ev.get_platform_id = lambda: 'official-1'
+    ev.get_platform_name = lambda: 'qq_official'
+    obj.context.get_platform_inst = lambda _: SimpleNamespace(appid='app', meta=lambda: SimpleNamespace(name='qq_official'))
+    obj.db.get_official_group_qq.return_value = '789'
+    obj.db.get_group_home.side_effect = lambda gid: 'KC' if gid == '789' else None
+    obj.db.get_group_chat_type_setting.side_effect = lambda gid: '主群' if gid == '789' else None
+    obj.db.get_official_identity = AsyncMock(return_value=None)
+    obj.db.get_mc_ids = AsyncMock(return_value=[])
+    assert '关联原 QQ' in asyncio.run(collect(obj.my_mc(ev)))[0]
+    obj.db.get_mc_ids.assert_not_awaited()
+    obj.db.get_official_identity.return_value = {'qq_id': '12345'}
+    assert '/绑定MC' in asyncio.run(collect(obj.my_mc(ev)))[0]
+    obj.db.get_mc_ids.assert_awaited_once_with('KC', '12345')
+
+
+def test_mc_default_upgrade_respects_manual_permissions(plugin_module, tmp_path):
+    class Config(dict):
+        save_config = Mock()
+    obj = plugin(plugin_module, tmp_path)
+    policy = plugin_module.platform_policy
+    old = list(policy.PRE_MC_DEFAULTS['aiocqhttp'])
+    onebot = {'mode': '仅开放勾选指令', 'allowed_commands': old}
+    other = {'mode': '仅开放勾选指令', 'allowed_commands': ['战绩']}
+    profile = {'platform_ids': ['special'], 'mode': '仅开放勾选指令', 'allowed_commands': old}
+    obj.config = Config(platform_command_defaults={'aiocqhttp': onebot, 'other': other},
+                        platform_command_profiles=[profile])
+    obj._migrate_mc_defaults()
+    obj.config.save_config.assert_called_once()
+    for command in policy.MC_COMMANDS:
+        assert policy.command_allowed(obj.config, 'aiocqhttp', 'default', command)
+        assert not policy.command_allowed(obj.config, 'aiocqhttp', 'special', command)
+        assert not policy.command_allowed(obj.config, 'webchat', 'default', command)
+        assert not policy.command_allowed(obj.config, 'qq_official', 'default', command)
+    onebot['allowed_commands'] = old
+    obj._migrate_mc_defaults()
+    assert onebot['allowed_commands'] == old

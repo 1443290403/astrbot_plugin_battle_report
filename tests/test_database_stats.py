@@ -1859,3 +1859,24 @@ def test_official_identity_links_preserve_qq_and_can_replay_schema_migration():
         assert await db.get_official_identity('test-app', 'test-openid') is None
         assert await db.get_user_players('a队', uid) == ['示例 玩家']
     _with_db(ops)
+
+
+def test_mc_bindings_are_personal_team_scoped_and_survive_schema_replay():
+    async def run(db):
+        await db._execute("DROP TABLE mc_bindings")
+        await db._execute("UPDATE schema_version SET version = 23")
+        await db._init_schema()
+        assert await db.get_mc_ids("KC", "123") == []
+        assert sorted(await asyncio.gather(*(db.bind_mc_id("KC", "123", "Ice Player") for _ in range(2)))) == [False, True]
+        assert await db.bind_mc_id("KC", "123", "ice Player")
+        assert await db.bind_mc_id("KC", "123", "陆枫")
+        await db._init_schema()
+        assert set(await db.get_mc_ids("KC", "123")) == {"Ice Player", "ice Player", "陆枫"}
+        assert await db.get_mc_ids("KC", "456") == await db.get_mc_ids("ATS", "123") == []
+        assert not await db.unbind_mc_id("KC", "456", "陆枫")
+        assert not await db.unbind_mc_id("ATS", "123", "陆枫")
+        assert await db.unbind_mc_id("KC", "123", "陆枫")
+        assert not await db.unbind_mc_id("KC", "123", "陆枫")
+        assert not await db.get_user_by_qq("KC", "123")
+        assert (await db._query("SELECT MAX(version) AS v FROM schema_version"))[0]["v"] == SCHEMA_VERSION
+    _with_db(run)
