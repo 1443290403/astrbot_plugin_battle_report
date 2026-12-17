@@ -156,6 +156,7 @@ COMMAND_ALIASES = {
     "战报帮助": "帮助",
     "/帮助": "帮助"
 }
+_COMMAND_BY_TOKEN = {alias.casefold(): command for alias, command in COMMAND_ALIASES.items()}
 
 QUEUE_COMMANDS = {
     '等车': '友谊等车', '蹲车': '友谊等车', '我也要等车': '进队等车', '跑路了再见': '离队',
@@ -199,10 +200,8 @@ def handler_command(handler):
 
 
 def match_command(text):
-    for alias, command in COMMAND_ALIASES.items():
-        if text == alias or text.startswith(alias + ' '):
-            return command
-    return None
+    parts = text.split(maxsplit=1)
+    return _COMMAND_BY_TOKEN.get(parts[0].casefold()) if parts else None
 
 
 def matched_profile(config, platform_id):

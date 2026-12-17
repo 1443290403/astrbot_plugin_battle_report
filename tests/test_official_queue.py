@@ -296,7 +296,7 @@ def test_daily_numbers_reset_at_beijing_midnight_but_tokens_and_old_cars_remain_
         assert '11-05·1号车' in texts(send)[-1]
         await act('我也要等车', '1', uid='u3')
         assert '车次号有重复' in texts(send)[-1]
-        await act('我也要等车', old['id'], uid='u3')
+        await act('我也要等车', old['id'].lower(), uid='u3')
         assert 'u3' in old['members'] and 'u3' not in new['members']
         restored = queue.WaitingQueues(service.path, send, service.roster, service.bind, clock=lambda: clock[0])
         assert restored.room(SCOPE)['next_number'] == 2
@@ -622,6 +622,7 @@ def test_corrupt_store_is_not_overwritten(tmp_path):
     ('/帮助 友谊等车', ('等车帮助', '')), ('/等车帮助', ('等车帮助', '')),
     ('/友谊等车帮助', ('等车帮助', '')), ('/呼叫全体', ('呼叫全体', '')),
     ('呼叫全体', ('呼叫全体', '')), ('/呼叫全体天气', None),
+    ('等车iD\t"MiXeD  ID"', ('等车ID', '"MiXeD  ID"')), ('/等车id卡', None), ('//等车Id', None),
     ('/友谊等车天气', None), ('普通聊天', None), ('/帮助 等车 其他', None)])
 def test_command_filter_is_strict_and_old_aliases_work(text, expected):
     assert queue.parse_command(text) == expected
@@ -1228,7 +1229,8 @@ def test_ready_expiry_can_depart_once_without_new_membership_even_after_restart(
         await service.tick()
         restored=queue.WaitingQueues(service.path,send,None,None,clock=lambda:clock[0])
         assert not restored.room(SCOPE)['cars']
-        await restored.execute(SCOPE,'人齐了发车','123456789','u4','name','after-restart')
+        token = next(iter(restored.room(SCOPE)['late_cars']))
+        await restored.execute(SCOPE,'人齐了发车',f'{token.lower()} 123456789','u4','name','after-restart')
         assert queue.mention('u5') in texts(send,'发车啦')[-1]
         assert texts(send, '参赛成员:')[-1] == '参赛成员:群名片u4 群名片u5 群名片u6'
         assert not restored.room(SCOPE)['late_cars']

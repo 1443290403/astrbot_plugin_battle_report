@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.41.4-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.41.5-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -12,6 +12,8 @@
 本次审查的问题、修复与尚存限制见 [代码审查报告](CODE_REVIEW.md)。
 
 ## 🎴 核心功能
+
+**指令里的英文字母可以大小写混输。** 例如 `/我的id`、`/查Id`、`/绑定iD "Ice Player"`、`/等车id Ice` 和 `/AuTo ON` 都能识别。参赛 ID、角色名和战报正文保留输入时的大小写。
 
 机器人的固定回复使用**猫娘口吻**（中等浓度：句尾「喵」/「喵～」，关键回执配一个颜文字）。语气只加在**叙述句**上——表格表头、面板标签、命令语法、战报模板与逐场数据行保持原样，方便直接复制使用。AI 点评使用插件统一人格自由发挥，插件不强制猫娘口吻。
 
@@ -518,7 +520,7 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.41.4 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.41.4.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.41.5 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.41.5.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
@@ -566,6 +568,10 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.41.5
+
+- 我的 ID、查询、绑定、解绑、管理、等车关联和自动记分指令均支持大小写混输。等车时手动输入的完整车次编号也可混输。各种写法共用原指令的权限设置。
 
 ### v1.41.4
 

@@ -479,7 +479,7 @@ def test_automatic_record_switch_checks_group_and_platform(plugin_module, score_
     assert not obj._auto_record_groups
 
 
-@pytest.mark.parametrize('command', ['/auto on', '/自动记录 on', '/autofill on', 'auto on'])
+@pytest.mark.parametrize('command', ['/auto on', '/自动记录 on', '/AuTo ON', '/AUTOFILL on', 'auto on'])
 def test_automatic_record_command_wakes_for_exact_slash_aliases(plugin_module, score_plugin, command):
     obj = score_plugin
     ev = score_event(plugin_module, command)
@@ -487,9 +487,19 @@ def test_automatic_record_command_wakes_for_exact_slash_aliases(plugin_module, s
     from astrbot.core.star.star_handler import star_handlers_registry
     handler = next(h for h in star_handlers_registry.handlers if h.handler_name == 'set_auto_record')
     allowed = all(handler_filter.filter(ev, {'wake_prefix': ['!']}) for handler_filter in handler.event_filters)
-    assert allowed is (command in {'/auto on', '/自动记录 on'})
+    assert allowed is (command in {'/auto on', '/自动记录 on', '/AuTo ON'})
     if allowed:
         assert '已开启' in asyncio.run(collect(obj.set_auto_record(ev)))[0]
+
+
+def test_auto_alias_with_consumed_wake_prefix_and_mixed_case_action(plugin_module, score_plugin):
+    ev = score_event(plugin_module, '!AUTO oFf')
+    ev.is_at_or_wake_command = True
+    ev.get_message_str = lambda: 'AUTO oFf'
+    assert plugin_module._message_command(ev, ['!']) == '自动记录'
+    assert score_plugin.set_auto_record.custom_filter.filter(ev, {})
+    assert '已关闭' in asyncio.run(collect(score_plugin.set_auto_record(ev)))[0]
+    score_plugin.db.set_group_auto_record.assert_awaited_once_with('100', False)
 
 
 @pytest.mark.parametrize('blocked', ['ban', 'platform'])
@@ -2190,6 +2200,42 @@ def test_strip_command_prefers_complete_alias(plugin_module):
     assert plugin_module._strip_command('/战报排行 七月', ('战报', '/战报', '/战报排行')) == '七月'
 
 
+def test_catalogue_covers_registered_commands_and_generated_aliases(plugin_module):
+    from astrbot.core.star.star_handler import star_handlers_registry
+
+    policy = plugin_module.platform_policy
+    expected = dict(round_cmd='第N轮', review_request='申请审批', set_auto_record='自动记录',
+                    auto_record_score='自动记录', auto_submit_report='发送')
+    aliases = {name: '自动记录' for name in ('自动记录', '/自动记录', 'auto', '/auto')}
+    for handler in star_handlers_registry.handlers:
+        command = getattr(handler.handler, 'command_name', None)
+        if command is None:
+            continue
+        expected[handler.handler_name] = command
+        for name in {command, *handler.handler.aliases}:
+            assert policy.match_command(name) == command
+            aliases[name.casefold()] = command
+    assert policy.HANDLER_COMMANDS == expected
+    assert {name.casefold(): key for name, key in policy.COMMAND_ALIASES.items()} == aliases
+
+
+@pytest.mark.parametrize('prefix,handler', [
+    ('我的', 'auth'), ('查', 'search_id'), ('绑定', 'bind_id'),
+    ('解绑', 'unbind_id'), ('管理', 'admin_id'),
+])
+def test_id_commands_register_all_spellings_and_keep_original_arguments(plugin_module, prefix, handler):
+    fn = getattr(plugin_module.BattleReportPlugin, handler)
+    canonical = prefix + 'ID'
+    payload = '"MiXeD  Name",AbC'
+    for slash in ('', '/'):
+        for suffix in ('id', 'Id', 'iD', 'ID'):
+            name = slash + prefix + suffix
+            assert name in {fn.command_name, *fn.aliases}
+            text = name + '\t' + payload
+            assert plugin_module._message_command(event(text)) == canonical
+            assert plugin_module._strip_command(text, (canonical, '/' + canonical)) == payload
+
+
 @pytest.mark.parametrize('payload', ['0月', '13月', 'abc', '-1'])
 def test_invalid_settlement_input_never_writes(plugin_module, tmp_path, payload):
     obj = plugin(plugin_module, tmp_path)
@@ -2408,12 +2454,12 @@ def test_binding_list_and_unbinding_quoted_id(plugin_module, tmp_path):
     obj._require_home = AsyncMock(return_value=(None, 'KC'))
     obj.db.get_user_by_qq = AsyncMock(return_value={'id': 9})
     obj.db.bind_player_to_self = AsyncMock(return_value=('ok', {'id': 9, 'name': '名字'}))
-    asyncio.run(collect(obj.bind_id(event('/绑定ID "ice boundary",红莲'))))
-    assert [c.args[1] for c in obj.db.bind_player_to_self.await_args_list] == ['ice boundary', '红莲']
+    asyncio.run(collect(obj.bind_id(event('/绑定id "IcE Boundary",红莲'))))
+    assert [c.args[1] for c in obj.db.bind_player_to_self.await_args_list] == ['IcE Boundary', '红莲']
     obj.db.get_player_binding = AsyncMock(return_value={'user_id': 9, 'user_name': '名字'})
     obj.db.unbind_player = AsyncMock(return_value=1)
-    asyncio.run(collect(obj.unbind_id(event('/解绑ID "ice boundary"'))))
-    assert obj.db.unbind_player.await_args.args[:2] == ('KC', 'ice boundary')
+    asyncio.run(collect(obj.unbind_id(event('/解绑Id "IcE Boundary"'))))
+    assert obj.db.unbind_player.await_args.args[:2] == ('KC', 'IcE Boundary')
 
 
 def test_manage_and_search_ids_preserve_quotes_and_spaces(plugin_module, tmp_path):
@@ -2422,12 +2468,12 @@ def test_manage_and_search_ids_preserve_quotes_and_spaces(plugin_module, tmp_pat
     obj.db.get_player_binding = AsyncMock(return_value={'user_id': None})
     obj.db.find_or_create_user = AsyncMock(return_value=9)
     obj.db.bind_player_to_user = AsyncMock()
-    asyncio.run(collect(obj.admin_id(event('/管理ID "ice boundary",红莲 "ice user"'))))
-    obj.db.find_or_create_user.assert_awaited_once_with('KC', 'ice user')
-    assert [c.args[1] for c in obj.db.bind_player_to_user.await_args_list] == ['ice boundary', '红莲']
+    asyncio.run(collect(obj.admin_id(event('/管理iD "Ice Boundary",红莲 "Ice User"'))))
+    obj.db.find_or_create_user.assert_awaited_once_with('KC', 'Ice User')
+    assert [c.args[1] for c in obj.db.bind_player_to_user.await_args_list] == ['Ice Boundary', '红莲']
     obj.db.get_pool_status = AsyncMock(return_value=[])
-    asyncio.run(collect(obj.search_id(event('/查ID "ice boundary"'))))
-    obj.db.get_pool_status.assert_awaited_once_with('KC', 'ice boundary', 20)
+    asyncio.run(collect(obj.search_id(event('查id "Ice Boundary"'))))
+    obj.db.get_pool_status.assert_awaited_once_with('KC', 'Ice Boundary', 20)
 
 
 @pytest.mark.parametrize('handler,command', [('record','战绩'), ('raid','踢馆'), ('trend','趋势')])
@@ -3582,15 +3628,20 @@ def test_platform_installation_does_not_modify_other_plugins_filters(official_wa
     assert foreign.event_filters is foreign_filters and len(foreign_filters) == 1
 
 
-def test_constructor_and_reload_install_current_instance_policy_before_commands(plugin_module, tmp_path, monkeypatch):
+@pytest.mark.parametrize('handler,command,text', [
+    ('ranking', '排行', '/排行'),
+    ('bind_id', '绑定ID', '/绑定iD MiXeD'),
+])
+def test_constructor_and_reload_install_current_instance_policy_before_commands(
+        plugin_module, tmp_path, monkeypatch, handler, command, text):
     monkeypatch.setattr(plugin_module, 'StarTools', SimpleNamespace(get_data_dir=lambda: tmp_path))
     registry = sys.modules['astrbot.core.star.star_handler'].star_handlers_registry
-    target = next(h for h in registry.handlers if h.handler_name == 'ranking')
-    ev = event('/排行')
+    target = next(h for h in registry.handlers if h.handler_name == handler)
+    ev = event(text)
     ev.get_platform_name = lambda: 'qq_official'
     ev.get_platform_id = lambda: 'platform-A'
     config = {'platform_command_profiles': [{'platform_ids': ['platform-A'],
-              'mode': '仅开放勾选指令', 'allowed_commands': ['排行']}]}
+              'mode': '仅开放勾选指令', 'allowed_commands': [command]}]}
     first = plugin_module.BattleReportPlugin(SimpleNamespace(), config)
     assert target.event_filters[0].filter(ev, {})
     first_filter = target.event_filters[0]
@@ -3602,7 +3653,7 @@ def test_constructor_and_reload_install_current_instance_policy_before_commands(
     assert first.db is None and second.db is None
 
 
-@pytest.mark.parametrize('command', ['/进队等车', '/等车', '/帮助 等车', '/友谊等车帮助', '/呼叫全体'])
+@pytest.mark.parametrize('command', ['/进队等车', '/等车', '/帮助 等车', '/友谊等车帮助', '/呼叫全体', '/等车id MiXeD'])
 def test_platform_denied_queue_aliases_are_silent_before_services(official_waiting, command):
     obj, ev, api, _ = official_waiting
     ev.get_message_str = lambda: command
@@ -3726,16 +3777,17 @@ def test_platform_can_explicitly_enable_official_lineup_tool(official_waiting):
     obj._send_report_text.assert_awaited_once_with(ev, '原格式战报')
 
 
-def test_platform_queue_routing_preserves_whitespace_inside_quoted_id(official_waiting, plugin_module):
+@pytest.mark.parametrize('suffix', ['ID', 'id', 'Id', 'iD'])
+def test_platform_queue_routing_preserves_whitespace_inside_quoted_id(official_waiting, plugin_module, suffix):
     obj, ev, _, _ = official_waiting
-    ev.get_messages = lambda: [plugin_module.Plain(text='/等车ID "示例  玩家"')]
-    ev.get_message_str = lambda: '等车ID "示例 玩家"'
+    ev.get_messages = lambda: [plugin_module.Plain(text=f'/等车{suffix} "MiXeD  玩家"')]
+    ev.get_message_str = lambda: f'等车{suffix} "MiXeD 玩家"'
     set_platform_commands(obj, ev, ['等车ID'])
     queue = SimpleNamespace(execute=AsyncMock())
     obj._get_waiting_queues = Mock(return_value=queue)
     asyncio.run(obj.official_queue_cmd(ev))
     args = queue.execute.await_args.args
-    assert args[1:3] == ('等车ID', '"示例  玩家"')
+    assert args[1:3] == ('等车ID', '"MiXeD  玩家"')
 
 
 @pytest.mark.parametrize('platform_name', ['qq_official', 'qq_official_webhook'])

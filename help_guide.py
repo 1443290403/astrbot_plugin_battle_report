@@ -127,5 +127,5 @@ def render_group_help(chat_type: str | None = None, home_team: str | None = None
     if home_team and not preview:
         parts.append(f"本群战队：{home_team}")
     parts.append(WORKFLOWS[role])
-    parts.append("/帮助 全部 查看三类流程｜/帮助 命令 查看命令索引 🐾")
+    parts.append("指令中的英文字母不区分大小写喵。\n/帮助 全部 查看三类流程｜/帮助 命令 查看命令索引 🐾")
     return "\n\n".join(parts)

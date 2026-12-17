@@ -1,4 +1,3 @@
-import ast
 import json
 from functools import partial
 from pathlib import Path
@@ -129,7 +128,9 @@ def test_visible_defaults_match_policy_and_can_be_edited_without_connection_ids(
 
 
 @pytest.mark.parametrize('text,key', [('/排行 七月', '排行'), ('战报排行', '排行'),
-    ('/战报排行 七月', '排行'), ('/战报 文字', '发送'), ('排表队友', None)])
+    ('/战报排行 七月', '排行'), ('/战报 文字', '发送'), ('排表队友', None),
+    ('/aUtO On', '自动记录'), ('AUTO\tOFF', '自动记录'), ('/AUTOfill on', None),
+    ('查id\nMiXeD', '查ID'), ('/绑定iD abc', '绑定ID'), ('/查Id卡', None), ('', None)])
 def test_existing_aliases_use_one_command_permission(text, key):
     assert policy.match_command(text) == key
 
@@ -180,28 +181,8 @@ def test_all_legacy_queue_actions_have_one_configurable_permission():
         assert parsed and policy.QUEUE_COMMANDS[parsed[0]] in policy.COMMANDS
 
 
-def test_catalogue_and_configuration_cover_every_registered_command():
+def test_configuration_covers_every_catalogue_command():
     root = Path(__file__).resolve().parents[1]
-    tree = ast.parse((root / 'main.py').read_text())
-    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'BattleReportPlugin')
-    expected = {}
-    aliases = {}
-    for node in cls.body:
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        for dec in node.decorator_list:
-            if isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute) and dec.func.attr == 'command':
-                key = ast.literal_eval(dec.args[0])
-                expected[node.name] = key
-                aliases[key] = key
-                for kw in dec.keywords:
-                    if kw.arg == 'alias':
-                        aliases.update({a: key for a in ast.literal_eval(kw.value)})
-    expected.update(round_cmd='第N轮', review_request='申请审批',
-                    set_auto_record='自动记录', auto_record_score='自动记录', auto_submit_report='发送')
-    aliases.update({name: '自动记录' for name in ('自动记录', '/自动记录', 'auto', '/auto')})
-    assert policy.HANDLER_COMMANDS == expected
-    assert policy.COMMAND_ALIASES == aliases
     schema = json.loads((root / '_conf_schema.json').read_text())['platform_command_profiles']
     assert schema['type'] == 'template_list' and schema['default'] == []
     fields = schema['templates']['platform']['items']

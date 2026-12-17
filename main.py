@@ -69,7 +69,7 @@ from .database import Database, DuplicateReportError, report_write_timings
 
 _SUBMIT_CMDS = ("发送", "/发送", "战报", "/战报")
 _LINEUP_CMDS = ("排表", "/排表")
-_AUTO_RECORD_CMD_RE = re.compile(r"/?(?:自动记录|auto)(?:\s+(.*))?", re.DOTALL)
+_AUTO_RECORD_CMD_RE = re.compile(r"/?(?:自动记录|auto)(?:\s+(.*))?", re.DOTALL | re.IGNORECASE)
 # 比分之后可以跟备注。若下一段仍以数字开头，避免把长数字、日期或多个比分截成一场。
 _AUTO_SCORE_RE = re.compile(r"(?P<score>[0-9](?:[^\S\r\n]*[:：][^\S\r\n]*)?[0-9])(?![\W_]*\d)[^\r\n]*")
 
@@ -314,7 +314,7 @@ def _message_command(event, wake_prefixes=()):
             return platform_policy.QUEUE_COMMANDS[queue[0]]
         if _ROUND_CMD_RE.match(text):
             return '第N轮'
-        command = platform_policy.match_command(re.sub(r'\s+', ' ', text).strip())
+        command = platform_policy.match_command(text)
         if command:
             return command
     if callable(getattr(event, 'get_self_id', None)) and RequestReviewFilter().filter(event, {}):
@@ -382,13 +382,20 @@ _USAGE_BROADCAST = "用法喵：通告 <内容>\n　或：通告 <群号/QQ号>\
 _GROUP_DISABLED = "🚫 群 {} 已经禁用插件功能喵。"
 
 
+def _id_aliases(prefix: str) -> set[str]:
+    """AstrBot 逐字匹配指令，兼容已剥离和仍保留斜杠的消息。"""
+    return {
+        slash + prefix + suffix
+        for slash in ("", "/")
+        for suffix in ("ID", "Id", "iD", "id")
+    } - {prefix + "ID"}
+
+
 def _strip_command(raw: str, cmds: tuple[str, ...]) -> str:
     """剥离指令词前缀（兼容带/不带唤醒前缀）。"""
     raw = raw.strip()
     for cmd in sorted(cmds, key=len, reverse=True):
-        if raw == cmd:
-            return ""
-        if raw.startswith(cmd):
+        if raw[:len(cmd)].casefold() == cmd.casefold():
             return raw[len(cmd):].strip()
     return raw
 
@@ -476,7 +483,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.41.4")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.41.5")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -1999,7 +2006,7 @@ class BattleReportPlugin(Star):
                 role = role or linked_role
         return home, role
 
-    @filter.command("我的ID", alias={"/我的ID"})
+    @filter.command("我的ID", alias=_id_aliases("我的"))
     async def auth(self, event: AstrMessageEvent):
         """查看/确认自己的用户身份"""
         err, home = await self._require_home(event)
@@ -2017,7 +2024,7 @@ class BattleReportPlugin(Star):
             f"📌 已绑参赛ID：{'、'.join(players) if players else '（无）'}"
         )
 
-    @filter.command("查ID", alias={"/查ID"})
+    @filter.command("查ID", alias=_id_aliases("查"))
     async def search_id(self, event: AstrMessageEvent, keyword: str = ""):
         """模糊查询本战队参赛ID"""
         err, home = await self._require_home(event)
@@ -2045,7 +2052,7 @@ class BattleReportPlugin(Star):
             lines.append(f"{s['player']} {mark}")
         yield event.plain_result("\n".join(lines))
 
-    @filter.command("绑定ID", alias={"/绑定ID"})
+    @filter.command("绑定ID", alias=_id_aliases("绑定"))
     async def bind_id(self, event: AstrMessageEvent):
         """批量将参赛ID绑定到自己的用户（或认领已有用户）"""
         err, home = await self._require_home(event)
@@ -2074,7 +2081,7 @@ class BattleReportPlugin(Star):
             lines.append(msg)
         yield event.plain_result("\n".join(lines))
 
-    @filter.command("解绑ID", alias={"/解绑ID"})
+    @filter.command("解绑ID", alias=_id_aliases("解绑"))
     async def unbind_id(self, event: AstrMessageEvent):
         """批量解除参赛ID绑定：自己的或管理/群主操作"""
         err, home = await self._require_home(event)
@@ -2134,7 +2141,7 @@ class BattleReportPlugin(Star):
             raise ValueError("参赛ID不能为空喵。")
         return names
 
-    @filter.command("管理ID", alias={"/管理ID"})
+    @filter.command("管理ID", alias=_id_aliases("管理"))
     async def admin_id(self, event: AstrMessageEvent):
         """管理/群主：查看/批量绑定本战队参赛ID（逗号分隔）"""
         err, home = await self._require_home(event)

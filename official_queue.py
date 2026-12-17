@@ -30,6 +30,12 @@ BEIJING_TZ = timezone(timedelta(hours=8))
 PLATFORMS = {'qq_official', 'qq_official_webhook'}
 COMMANDS = ('友谊等车帮助', '友谊等车', '进队等车', '发送群号', '解散队伍', '离队', '解散', '人齐了发车', '跑路了再见',
             '我也要等车', '再开一车', '等车帮助', '等车ID', '等车', '蹲车', '呼叫全体')
+_COMMAND_ACTIONS = {name.casefold(): name for name in COMMANDS}
+_COMMAND_ACTIONS.update({
+    '友谊等车': '等车', '友谊等车帮助': '等车帮助',
+    '进队等车': '我也要等车', '发送群号': '人齐了发车',
+    '离队': '跑路了再见', '解散': '解散队伍',
+})
 _LEGACY_GROUP_NUMBER_RE = re.compile(
     r'^(?P<heading>[0-9]+号车发车啦！)群号：<qqbot-cmd-input text="(?P<number>[1-9][0-9]{4,11})" '
     r'show="(?P=number)" reference="false" />\n')
@@ -41,6 +47,7 @@ HELP = ('友谊等车流程喵～\n/友谊等车：查看车次，当前没有�
         '/呼叫全体：由SnowLuma @全体摇人友谊，默认北京时间08:00–24:00开放，成功后同群冷却30分钟\n'
         '入队后自动定位你的队伍，不用填写车号。\n'
         '/等车ID 角色或参赛ID：关联原账号，首次用原 QQ /确认关联 确认码\n'
+        '指令名和车次编号里的字母不区分大小写喵。\n'
         '每4分钟统一广播；建队10分钟清理，首次满3人重新计10分钟并提醒接友谊。\n'
         '之后进出不延时，一人同时只在一队；车次号按北京时间每日重新从1编号喵。\n'
         '满员超时后，未加入新车仍可补发一次群号喵。')
@@ -114,13 +121,17 @@ def call_all_failure(error):
 def parse_command(text):
     if re.fullmatch(r'\s*/?(?:帮助|战报帮助)\s+(?:友谊等车|等车)\s*', text):
         return '等车帮助', ''
-    match = re.fullmatch(r'\s*/?(' + '|'.join(COMMANDS) + r')(?:\s+(.*))?\s*', text, re.S)
-    if not match:
+    parts = text.split(maxsplit=1)
+    if not parts:
         return None
-    action = {'友谊等车': '等车', '友谊等车帮助': '等车帮助',
-              '进队等车': '我也要等车', '发送群号': '人齐了发车',
-              '离队': '跑路了再见', '解散': '解散队伍'}.get(match[1], match[1])
-    return action, (match[2] or '').strip()
+    action = _COMMAND_ACTIONS.get(parts[0].removeprefix('/').casefold())
+    if action is None:
+        return None
+    return action, parts[1].strip() if len(parts) > 1 else ''
+
+
+def _matches_car(car, target):
+    return str(car['number']) == target or car['id'].casefold() == target.casefold()
 
 
 def day_key(now):
@@ -402,12 +413,12 @@ class WaitingQueues:
 
     @staticmethod
     def departure(room, target, uid):
-        current = ([car for car in room['cars'] if car['id']==target or str(car['number'])==target]
+        current = ([car for car in room['cars'] if _matches_car(car, target)]
                    if target else [car for car in room['cars'] if uid in car['members']])
         if current:
             return WaitingQueues.select(room,target,uid), False
         old = [car for car in room.get('late_cars',{}).values() if uid in car['eligible']
-               and (not target or car['id']==target or str(car['number'])==target)]
+               and (not target or _matches_car(car, target))]
         if len(old)==1:
             return old[0], True
         return WaitingQueues.select(room,target,uid), False
@@ -424,7 +435,7 @@ class WaitingQueues:
     @staticmethod
     def select(room, target, uid, *, joining=False):
         if target:
-            found = [q for q in room['cars'] if q['id'] == target or str(q['number']) == target]
+            found = [q for q in room['cars'] if _matches_car(q, target)]
         else:
             found = [q for q in room['cars'] if uid in q['members']]
             if not found and joining and room['cars']:

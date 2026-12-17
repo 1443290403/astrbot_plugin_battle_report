@@ -961,7 +961,7 @@ ALL_SECTIONS = [k for k in HELP_SECTIONS if k != "超级管理"]
 
 def render_help(section_keys: list[str]) -> str:
     """按分类渲染帮助文本。"""
-    parts = ["📋 战队对战战报插件喵～ (=^･ω･^=)", "━━━━━━━━━━━━"]
+    parts = ["📋 战队对战战报插件喵～ (=^･ω･^=)", "指令中的英文字母不区分大小写喵。", "━━━━━━━━━━━━"]
     for k in section_keys:
         parts.append(HELP_SECTIONS[k])
     parts.append("群属性：/群聊属性 <友谊群|战报群|主群>")

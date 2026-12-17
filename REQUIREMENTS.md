@@ -1,6 +1,6 @@
 # 战队对战战报插件 —— 需求文档（REQUIREMENTS.md）
 
-> 对应版本：`1.41.4`｜数据库 `SCHEMA_VERSION = 23`｜图表边框简化：2026-12-07
+> 对应版本：`1.41.5`｜数据库 `SCHEMA_VERSION = 23`｜指令大小写兼容
 > 代码基准：本目录（`battle-report/`）当前工作区
 
 ---
@@ -441,6 +441,8 @@ v1.36.4 起，`stats.compute_trend_points` 从查询范围内每月首个有友�
 ---
 
 ### M-10 平台消息收发（QQ 适配器口径）
+
+**指令大小写（v1.41.5）。** 英文字母在指令名和固定选项中忽略大小写。`我的ID`、`查ID`、`绑定ID`、`解绑ID`、`管理ID` 在 AstrBot 注册时覆盖四种 ID 写法和带斜杠形式。`auto` 及 `on/off`、官机 `等车ID`、完整车次编号和导出格式 `csv/json` 也可混输。按完整指令词匹配，沿用平台唤醒条件和标准权限键。用原消息提取参数，保留参赛 ID、角色名、引号内空格、战报正文和链接。平台连接 ID、QQ 和 OpenID 仍按原规则校验。
 
 **战报提交失败回执（v1.40.6）。** 自动提交与 `/发送` 共享失败回执格式。逐份业务失败返回原因、可选详情和提示，由 `_ReportSubmissionFailure.receipt` 从对应批次原文生成回执。SnowLuma 多份回执按最多 100 个节点转发。
 
@@ -916,6 +918,7 @@ year = now.year - 1 if month > now.month else now.year
 | **F-39** | QQ 官方群 `/友谊等车`（兼容 `/等车`、`/蹲车`）、`/进队等车`、`/发送群号`、`/离队`、`/解散`（兼容 `/解散队伍`）、`/我也要等车 [车号]`、`/跑路了再见 [车号]`、`/人齐了发车 [车号] 群号`、`/再开一车`、`/等车ID 参赛ID`、`/友谊等车帮助`（兼容 `/等车帮助`） | `official_queue_cmd` / `WaitingQueues` | 官方群多车合并面板优先显示已关联角色名、4分钟房间广播、10分钟独立清理及首次满3人一次性重计时、满员超时未入新车可补发一次群号和名单、发车后独立发送参赛名单、入退队/满员/发车/解散定向提醒、每日车次编号；原账号关联见 F-40 | M-01、M-03、M-09、M-10、M-11 | 原子 JSON；身份 SQL 见 F-40 |
 | **F-40** | `/等车ID 角色或参赛ID`、`/确认关联 确认码`、`/解除官方关联` | request_official_link / confirm_official_link / revoke_official_links / _identity_qq | 原 QQ 确认 OpenID 对原用户的关联；两端同一原 QQ 身份和已有全部插件权限；保留原 QQ/角色/参赛 ID，支持即时撤销，不信任旧 JSON 展示关联 | M-02、M-03、M-10 | official_user_accounts / official_link_requests；schema v20 |
 | **F-41** | QQ群命令与默认对话隔离 | OfficialQueueFilter / official_queue_cmd / command_guard | 群内斜杠命令及已注册裸命令不回落默认LLM；保留插件分发、原参数及普通聊天，不依赖chat前缀 | M-10 | 不写数据库/队列 |
+| **F-55** | 指令大小写兼容 | `_id_aliases` / `_strip_command` / `platform_policy.match_command` / `_auto_record_action` / `official_queue.parse_command` | 普通命令和自定义入口接受大小写混输，每条消息按对应标准指令分发一次 | M-03、M-10、F-42 | 沿用原指令的数据操作 |
 | **F-42** | 平台默认权限／平台指令配置 | platform_policy / PlatformCommandPermissionFilter / official_queue_cmd | QQ官方、SnowLuma/OneBot及其他平台默认配置直接展示并可编辑，连接专属规则首个精确匹配优先；前置静默过滤、动态轮次和AI工具共用权限，其他插件保留 | M-10、M-11 | 插件配置，无SQL或队列迁移 |
 | **F-43** | `/呼叫全体` / 呼叫全体按钮 | OneBotCallAll / _call_all_onebot / WaitingQueues.execute / F-52 | 默认由SnowLuma发送原生@全体友谊邀请，官方文字命令默认静默；按钮改为回调无@，详见F-52；同群30分钟持久化冷却，成功回执后存档，失败／超时／取消不占冷却且不补发；手动开放官方时保留原面板与隐藏按钮规则 | M-01、M-10 | 独立onebot_call_all.json版本1；原官方JSONv2可选call_all_until，无SQL迁移 |
 | **F-44** | AstrBot 后台战报核对 WebUI | ComparisonWebUI / ComparisonJobs / report_site / report_comparison | 固定站点完整分页，请求至少间隔 5 秒。按战队和月份核对，支持原文、进度、取消、历史与 JSON。比赛日期和发布日期分别校验，完整抓取后发布结果 | M-01、M-02、M-04、M-09、M-10 | report_comparisons 任务 JSON，完整抓取后调用 F-45 |
@@ -1138,6 +1141,7 @@ year = now.year - 1 if month > now.month else now.year
 
 | 你要做的事 | 必须同步修改 | 容易漏的点 |
 |---|---|---|
+| **新增含字母的命令或别名** | 核对 AstrBot 注册、插件过滤器、平台目录、参数提取及帮助示例 | 覆盖大小写混输、唤醒前缀已被剥离、权限拒绝、相似词和参数原文 |
 | **改跨平台身份** | ① 两张关联表、唯一键与确认事务/原 QQ 撤销 ② _identity_qq 的 AppID 隔离和无身份拒绝 ③ _is_super_admin 异步调用全链、team_admin 与 own-ID/改名/我的战绩 ④ 等车资料优先已验证身份 ⑤ 确认/撤销的平台限制、哈希/过期/重放、同名与首次设置回归、帮助及文档 | 不能用公开角色名或旧 JSON 别名授权，不能覆盖 users.qq_id；原 QQ 权限实时判断，不能丢掉或扩大原授权 |
 | **改官机 OpenID 同步** | ① 核心 WebUI 管理员鉴权及选中战队 ② 增强插件公开 API 的 AppID 作用域、SnowLuma 群号和 QQ 核验 ③ 绑定事务、同 QQ 多角色的冲突校验和重复同步 ④ 已配对群设置读取与群禁用检查 ⑤ WebUI 回执、两处列表和安装文档 | 保留原身份关联、原角色和 QQ 归属，候选映射须先确认，呼叫全体沿用显式群映射 |
 | **改平台指令权限** | ① platform_policy 指令目录/别名/动作映射、可编辑协议默认及连接覆盖优先级 ② 构造期前置过滤与运行期防御过滤、队列及AI工具同权限 ③ schema 模板/选项与 README/本表/使用指南 ④ 多实例、参数异常、默认行为及真实框架分发验证 | 不绕过原角色/群权限，不改第三方处理器，不把连接ID当QQ号；新增指令同步目录 |
@@ -1474,6 +1478,7 @@ WHERE d.score_a = 0 AND d.score_b = 0 AND m.winner <> ''
 
 | 测试文件 | 覆盖 |
 |---|---|
+| `test_main.py`、`test_platform_policy.py`、`test_official_queue.py` | 注册后的指令及别名和权限目录一致，ID 各种写法、自动记分开关、等车动作与车次编号、混合大小写参数保真及相似指令拒绝 |
 | `test_main.py` 战报提交回执 | 自动与显式提交、前置检查、引用读取、重复 ID、写库失败、原文空格、混合批次顺序与 SnowLuma 合并转发 |
 | `test_database_stats.py`、`test_main.py` 与 `test_team_webui.py` | 本地删除事务、群内本人按 ID 删除和撤销、他人和跨群限制、管理员授权与撤权、并发重复删除、对局清理、原文逐字返回与旧记录缺原文 |
 | `test_superpre.py`、`test_main.py` 与 `test_web_management.py` | 官方链接、流式字节进度、备用源与取消、失败保留缓存、群下载回执和并发去重、子文件夹核对、删除后重传及查询失败、OneBot 超管和群聊权限、后台进度接口鉴权及数据库离线读取 |
