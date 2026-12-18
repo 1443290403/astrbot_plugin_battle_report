@@ -10,6 +10,7 @@ import hashlib
 import secrets
 import json
 from datetime import date
+from enum import IntEnum
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -35,7 +36,7 @@ except ImportError:  # 单元测试以顶层模块方式导入 database
     )
     from friendly_audit import friendly_date_projection, friendly_side
 
-SCHEMA_VERSION = 26
+SCHEMA_VERSION = 27
 
 _DB_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
@@ -60,6 +61,13 @@ def _record_write_time(phase: str, start: float | None) -> None:
     timings = report_write_timings.get()
     if timings is not None:
         timings[phase] = timings.get(phase, 0) + time.monotonic() - start
+
+
+class MCBindingResult(IntEnum):
+    """单行 INSERT ... ON DUPLICATE KEY UPDATE 的受影响行数。"""
+    UNCHANGED = 0
+    CREATED = 1
+    SWITCHED = 2
 
 
 class DuplicateReportError(Exception):
@@ -545,14 +553,14 @@ class Database:
                         UNIQUE KEY uk_official_group (appid, group_id)
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"""
                 )
-                # v24：本人的 MC 快捷查询列表与参赛 ID、角色归属分表存放。
+                # v27：同一战队内每人只有一个当前 MC ID。
                 await cur.execute(
                     """CREATE TABLE IF NOT EXISTS mc_bindings (
                         home_team VARCHAR(64) NOT NULL,
                         owner_id VARCHAR(192) COLLATE utf8mb4_bin NOT NULL,
                         mc_id VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
                         created_at BIGINT NOT NULL,
-                        PRIMARY KEY (home_team, owner_id, mc_id)
+                        PRIMARY KEY (home_team, owner_id)
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"""
                 )
                 # v25：公开竞技资料、唯一对局、已同步的个人月度对局范围。
@@ -594,8 +602,38 @@ class Database:
                     )
                     if (await cur.fetchone())[0] == 0:
                         await cur.execute("ALTER TABLE mc_battles ADD INDEX idx_mc_time (start_time, end_time)")
+                if current < 27:
+                    await cur.execute(
+                        "SELECT COUNT(*) FROM information_schema.STATISTICS "
+                        "WHERE table_schema=DATABASE() AND table_name='mc_bindings' "
+                        "AND index_name='PRIMARY' AND column_name='mc_id'"
+                    )
+                    if (await cur.fetchone())[0]:
+                        await self._migrate_single_mc_binding(cur)
                 if current < SCHEMA_VERSION:
                     await cur.execute("INSERT INTO schema_version (version) VALUES (%s)", (SCHEMA_VERSION,))
+
+    @staticmethod
+    async def _migrate_single_mc_binding(cur):
+        """旧版按绑定时间和 MC ID 升序展示，保留每人的最后一项。"""
+        await cur.execute(
+            "SELECT 1 FROM mc_bindings GROUP BY home_team,owner_id HAVING COUNT(*)>1 LIMIT 1"
+        )
+        if await cur.fetchone():
+            # 只备份多余的旧绑定。DDL 中断后重放也不会重复备份或重新激活旧账号。
+            await cur.execute("CREATE TABLE IF NOT EXISTS mc_bindings_v26_extra LIKE mc_bindings")
+            await cur.execute(
+                """INSERT IGNORE INTO mc_bindings_v26_extra (home_team,owner_id,mc_id,created_at)
+                   SELECT b.home_team,b.owner_id,b.mc_id,b.created_at FROM mc_bindings b
+                   WHERE EXISTS (SELECT 1 FROM mc_bindings newer
+                       WHERE newer.home_team=b.home_team AND newer.owner_id=b.owner_id
+                       AND (newer.created_at,newer.mc_id) > (b.created_at,b.mc_id))"""
+            )
+            await cur.execute(
+                """DELETE b FROM mc_bindings b JOIN mc_bindings_v26_extra old
+                   USING (home_team,owner_id,mc_id,created_at)"""
+            )
+        await cur.execute("ALTER TABLE mc_bindings DROP PRIMARY KEY, ADD PRIMARY KEY (home_team,owner_id)")
 
     async def close(self) -> None:
         if self.pool:
@@ -1060,11 +1098,9 @@ class Database:
             # 与 /我的MC 一样，按本队和原 QQ 读取个人绑定，整页一次查询。
             bindings = await self._query(
                 f"""SELECT owner_id,mc_id FROM mc_bindings
-                    WHERE home_team=%s AND owner_id<>'' AND owner_id IN ({slots})
-                    ORDER BY owner_id,created_at,mc_id""", (home_team, *qq_ids))
-            mc_by_qq = {}
-            for binding in bindings:
-                mc_by_qq.setdefault(binding['owner_id'], []).append(binding['mc_id'])
+                    WHERE home_team=%s AND owner_id<>'' AND owner_id IN ({slots})""", (home_team, *qq_ids))
+            # 保持已有 WebUI 的数组格式，长度为 0 或 1。
+            mc_by_qq = {b['owner_id']: [b['mc_id']] for b in bindings}
             for row in rows:
                 row['mc_ids'] = mc_by_qq.get(row['qq_id'], [])
                 row['players']=[p['player_name'] for p in players if p['user_id']==row['id']]
@@ -1208,7 +1244,7 @@ class Database:
 
     async def get_mc_ids(self, home_team: str, owner_id: str) -> list[str]:
         rows = await self._query(
-            "SELECT mc_id FROM mc_bindings WHERE home_team=%s AND owner_id=%s ORDER BY created_at,mc_id",
+            "SELECT mc_id FROM mc_bindings WHERE home_team=%s AND owner_id=%s",
             (home_team, owner_id),
         )
         return [row["mc_id"] for row in rows]
@@ -1307,17 +1343,17 @@ class Database:
                 await conn.rollback()
                 raise
 
-    async def bind_mc_id(self, home_team: str, owner_id: str, mc_id: str) -> bool:
-        try:
-            await self._execute(
-                "INSERT INTO mc_bindings (home_team,owner_id,mc_id,created_at) VALUES (%s,%s,%s,%s)",
-                (home_team, owner_id, mc_id, int(time.time())),
-            )
-        except IntegrityError as exc:
-            if exc.args[0] == _DUP_ENTRY:
-                return False
-            raise
-        return True
+    async def bind_mc_id(self, home_team: str, owner_id: str, mc_id: str) -> MCBindingResult:
+        # 单条原子写入。先比较原账号再改名，相同 ID 重复提交不刷新绑定时间。
+        affected = await self._execute(
+            """INSERT INTO mc_bindings (home_team,owner_id,mc_id,created_at)
+               VALUES (%s,%s,%s,%s) AS new
+               ON DUPLICATE KEY UPDATE
+                 created_at=IF(mc_bindings.mc_id=new.mc_id,mc_bindings.created_at,new.created_at),
+                 mc_id=new.mc_id""",
+            (home_team, owner_id, mc_id, int(time.time())),
+        )
+        return MCBindingResult(affected)
 
     async def unbind_mc_id(self, home_team: str, owner_id: str, mc_id: str) -> bool:
         return bool(await self._execute(

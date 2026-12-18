@@ -313,18 +313,20 @@ def test_member_list_shows_only_current_team_and_qq_mc_bindings():
         assert page["total"] == 3
         member, unlinked, unbound = page["records"]
         assert member["mc_ids"] == await db.get_mc_ids("KC", "20000001")
-        assert set(member["mc_ids"]) == {"Ice  Player", "ice  player", "陆枫"}
+        assert member["mc_ids"] == ["陆枫"]
         assert member["players"] == ["原参赛名"]
         assert unlinked["mc_ids"] == unbound["mc_ids"] == []
         assert (await db.get_webui_members("FW", "", 0, 1))["records"][0]["mc_ids"] == ["其他队账号"]
         await db.unbind_mc_id("KC", "20000001", "陆枫")
         result = await db.get_webui_members("KC", "原参赛名", 0, 1)
-        assert set(result["records"][0]["mc_ids"]) == {"Ice  Player", "ice  player"}
+        assert result["records"][0]["mc_ids"] == []
+        await db.bind_mc_id("KC", "20000001", "Ice  Player")
+        assert (await db.get_webui_members("KC", "红莲", 0, 1))["records"][0]["mc_ids"] == ["Ice  Player"]
         await db.save_webui_member("KC", "红莲", "20000003", user_id=int(first),
                                    expected=dict(name="红莲", qq_id="20000001"))
         result = await db.get_webui_members("KC", "红莲", 0, 1)
         assert result["records"][0]["mc_ids"] == ["新QQ的账号"]
-        assert len(await db.get_mc_ids("KC", "20000001")) == 2
+        assert await db.get_mc_ids("KC", "20000001") == ["Ice  Player"]
     run_db(check)
 
 

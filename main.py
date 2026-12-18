@@ -67,7 +67,7 @@ from .battle_report_parser import (
     parse_raid_report,
     split_reports,
 )
-from .database import Database, DuplicateReportError, report_write_timings
+from .database import Database, DuplicateReportError, MCBindingResult, report_write_timings
 
 _SUBMIT_CMDS = ("发送", "/发送", "战报", "/战报")
 _LINEUP_CMDS = ("排表", "/排表")
@@ -485,7 +485,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.44.1")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.45.0")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -2245,13 +2245,13 @@ class BattleReportPlugin(Star):
 
     @filter.command("绑定MC", alias=_letter_aliases("绑定", "MC"))
     async def bind_mc(self, event: AstrMessageEvent):
-        """将 MC ID 加入本人的查询列表，仅主群可用。"""
+        """绑定或切换本人在本队的 MC ID，仅主群可用。"""
         async for result in self._mc_command(event, "绑定MC"):
             yield result
 
     @filter.command("解绑MC", alias=_letter_aliases("解绑", "MC"))
     async def unbind_mc(self, event: AstrMessageEvent):
-        """从自己的查询列表移除一个 MC ID。"""
+        """解除本人在本队的当前 MC ID 绑定。"""
         async for result in self._mc_command(event, "解绑MC"):
             yield result
 
@@ -2293,21 +2293,14 @@ class BattleReportPlugin(Star):
                 if platform not in QUEUE_PLATFORMS and platform != "aiocqhttp":
                     owner = f"{platform}:{owner}"
             if command == "我的MC":
+                if payload and payload != "1":
+                    yield event.plain_result("用 /我的MC 查看当前绑定的账号，切换账号请发 /绑定MC 名字 喵。")
+                    return
                 names = await self.db.get_mc_ids(home, owner)
                 if not names:
-                    yield event.plain_result("你还没有绑定 MC ID，用 /绑定MC 名字 添加喵。")
+                    yield event.plain_result("你还没有绑定 MC ID，请先发 /绑定MC 名字 喵。")
                     return
-                if payload and (not payload.isdecimal() or len(payload) > 6):
-                    yield event.plain_result("用 /我的MC 查看自己的账号，后面可加页码喵。")
-                    return
-                page = int(payload or "1")
-                pages = (len(names) + 4) // 5
-                if not 1 <= page <= pages:
-                    yield event.plain_result(f"你的 MC 账号共 {pages} 页，请选择有效页码喵。")
-                    return
-                names = names[(page - 1) * 5:page * 5]
-                if pages > 1:
-                    yield event.plain_result(f"MC 账号第 {page}/{pages} 页，用 /我的MC 页码 翻页喵。")
+                name = names[0]
             else:
                 try:
                     name = single_name(payload)
@@ -2323,30 +2316,32 @@ class BattleReportPlugin(Star):
                     yield event.plain_result(message)
                     return
                 if command == "绑定MC":
-                    # 绑定只保存查询列表，由数据库主键处理重复提交。
-                    added = await self.db.bind_mc_id(home, owner, name)
-                    label = "绑定成功" if added else "已绑定"
-                    yield event.plain_result(f"MC「{name}」{label}，用 /我的MC 查询喵。")
+                    result = await self.db.bind_mc_id(home, owner, name)
+                    if result == MCBindingResult.SWITCHED:
+                        message = f"本队的 MC ID 已切换为「{name}」"
+                    elif result == MCBindingResult.CREATED:
+                        message = f"MC「{name}」绑定成功"
+                    else:
+                        message = f"MC「{name}」已绑定"
+                    yield event.plain_result(f"{message}，用 /我的MC 查询喵。")
                     return
-                names = [name]
 
             connection = getattr(event, "get_platform_id", lambda: "")()
             group = (platform, connection, str(event.get_group_id()))
-            if any(not self._mc.has_report(name) for name in names):
+            if not self._mc.has_report(name):
                 yield event.plain_result("正在查询 MC 竞技场，已按群排队，请稍候喵。")
-            for name in names:
-                try:
-                    report = await self._mc.report(name, group=group)
-                except MCError as exc:
-                    yield event.plain_result(f"MC「{name}」{exc}")
-                    continue
-                try:
-                    path = self.data_dir / "records" / f"mc_{uuid4().hex}.png"
-                    await asyncio.to_thread(chart.make_mc_image, report, path)
-                    yield event.chain_result([Image.fromFileSystem(str(path))])
-                except Exception:
-                    logger.exception("MC 战绩图片生成失败，回退文字")
-                    yield event.plain_result(report.text())
+            try:
+                report = await self._mc.report(name, group=group)
+            except MCError as exc:
+                yield event.plain_result(f"MC「{name}」{exc}")
+                return
+            try:
+                path = self.data_dir / "records" / f"mc_{uuid4().hex}.png"
+                await asyncio.to_thread(chart.make_mc_image, report, path)
+                yield event.chain_result([Image.fromFileSystem(str(path))])
+            except Exception:
+                logger.exception("MC 战绩图片生成失败，回退文字")
+                yield event.plain_result(report.text())
         except MCError as exc:
             yield event.plain_result(str(exc))
         except Exception:

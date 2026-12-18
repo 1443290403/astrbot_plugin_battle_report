@@ -4561,7 +4561,9 @@ def test_mc_binding_and_unbinding_are_local_and_deduplicated(plugin_module, tmp_
     obj = plugin(plugin_module, tmp_path)
     obj.db.get_group_chat_type_setting.return_value = '主群'
     obj.db.get_mc_ids = AsyncMock()
-    obj.db.bind_mc_id = AsyncMock(side_effect=[True, False])
+    obj.db.bind_mc_id = AsyncMock(side_effect=[plugin_module.MCBindingResult.CREATED,
+                                             plugin_module.MCBindingResult.UNCHANGED,
+                                             plugin_module.MCBindingResult.SWITCHED])
     obj.db.unbind_mc_id = AsyncMock(return_value=True)
     obj._mc = Mock(spec_set=[])
     ev = event('/绑定mc "MiXeD  Name"')
@@ -4575,6 +4577,9 @@ def test_mc_binding_and_unbinding_are_local_and_deduplicated(plugin_module, tmp_
     for invalid in ('/绑定MC', '/绑定MC ' + 'a' * 65):
         assert '请用' in asyncio.run(collect(obj.bind_mc(event(invalid))))[0]
     assert obj.db.bind_mc_id.await_count == 2
+    switched = asyncio.run(collect(obj.bind_mc(event('/绑定mC 陆枫'))))
+    assert len(switched) == 1 and '已切换' in switched[0] and '陆枫' in switched[0]
+    obj.db.bind_mc_id.assert_awaited_with('KC', '10001', '陆枫')
     obj.db.get_mc_ids.assert_not_awaited()
     assert not obj._mc.mock_calls
 
@@ -4606,10 +4611,10 @@ def test_mc_binding_ignores_query_queue_and_cooldown(plugin_module, tmp_path, un
     asyncio.run(run())
 
 
-def test_mc_public_lookup_and_multiple_own_ids_with_text_fallback(plugin_module, tmp_path, monkeypatch):
+def test_mc_public_lookup_and_current_id_with_text_fallback(plugin_module, tmp_path, monkeypatch):
     obj = plugin(plugin_module, tmp_path)
     obj.db.get_group_chat_type_setting.return_value = '主群'
-    obj.db.get_mc_ids = AsyncMock(return_value=['Ice', '无效', '红莲'])
+    obj.db.get_mc_ids = AsyncMock(return_value=['Ice'])
     obj._mc = SimpleNamespace(has_report=lambda name: False, report=AsyncMock())
     obj._mc.report.return_value = SimpleNamespace(text=lambda: 'D.P 1320 胜率 50%')
     make = Mock()
@@ -4619,11 +4624,17 @@ def test_mc_public_lookup_and_multiple_own_ids_with_text_fallback(plugin_module,
     obj._mc.report.assert_awaited_once_with('Ice  Player', group=('aiocqhttp', '', '100'))
     obj.db.get_mc_ids.assert_not_awaited()
     make.side_effect = OSError('missing font')
-    obj._mc.report.side_effect = [obj._mc.report.return_value, plugin_module.MCError('没查到'), obj._mc.report.return_value]
     out = asyncio.run(collect(obj.my_mc(event('/我的Mc'))))
-    assert 'D.P' in out[1] and '无效' in out[2] and '胜率' in out[3]
+    assert len(out) == 2 and 'D.P' in out[1] and '胜率' in out[1]
     obj.db.get_mc_ids.assert_awaited_once_with('KC', '10001')
-    assert [c.args[0] for c in obj._mc.report.await_args_list[1:]] == ['Ice', '无效', '红莲']
+    assert [c.args[0] for c in obj._mc.report.await_args_list] == ['Ice  Player', 'Ice']
+    assert '/绑定MC' in asyncio.run(collect(obj.my_mc(event('/我的MC 2'))))[0]
+    assert obj._mc.report.await_count == 2
+    obj.db.get_mc_ids.return_value = ['红莲']
+    obj._mc.report.side_effect = plugin_module.MCError('没查到')
+    out = asyncio.run(collect(obj.my_mc(event('/我的MC'))))
+    assert '红莲' in out[1] and '没查到' in out[1]
+    assert obj._mc.report.await_args.args == ('红莲',)
     obj.db.get_mc_ids.return_value = []
     assert '/绑定MC' in asyncio.run(collect(obj.my_mc(event('/我的MC'))))[0]
 

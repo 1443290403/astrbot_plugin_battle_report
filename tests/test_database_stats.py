@@ -15,7 +15,7 @@ from battle_report_parser import (
     parse_raid_report,
     split_reports,
 )
-from database import Database, DuplicateReportError, SCHEMA_VERSION
+from database import Database, DuplicateReportError, MCBindingResult, SCHEMA_VERSION
 from conftest import DEFAULTS
 
 TEST_DB = f"astrbot_battle_report_test_{os.getpid()}"
@@ -1867,18 +1867,61 @@ def test_mc_bindings_are_personal_team_scoped_and_survive_schema_replay():
         await db._execute("UPDATE schema_version SET version = 23")
         await db._init_schema()
         assert await db.get_mc_ids("KC", "123") == []
-        assert sorted(await asyncio.gather(*(db.bind_mc_id("KC", "123", "Ice Player") for _ in range(2)))) == [False, True]
-        assert await db.bind_mc_id("KC", "123", "ice Player")
-        assert await db.bind_mc_id("KC", "123", "陆枫")
+        results = await asyncio.gather(*(db.bind_mc_id("KC", "123", "Ice Player") for _ in range(2)))
+        assert set(results) == {MCBindingResult.CREATED, MCBindingResult.UNCHANGED}
+        await db._execute("UPDATE mc_bindings SET created_at=1")
+        assert await db.bind_mc_id("KC", "123", "Ice Player") == MCBindingResult.UNCHANGED
+        assert (await db._query("SELECT created_at FROM mc_bindings"))[0]["created_at"] == 1
+        assert await db.bind_mc_id("KC", "123", "ice Player") == MCBindingResult.SWITCHED
+        assert await db.get_mc_ids("KC", "123") == ["ice Player"]
+        assert await db.bind_mc_id("KC", "123", "陆枫") == MCBindingResult.SWITCHED
         await db._init_schema()
-        assert set(await db.get_mc_ids("KC", "123")) == {"Ice Player", "ice Player", "陆枫"}
+        assert await db.get_mc_ids("KC", "123") == ["陆枫"]
+        assert not await db.unbind_mc_id("KC", "123", "ice Player")
         assert await db.get_mc_ids("KC", "456") == await db.get_mc_ids("ATS", "123") == []
-        assert not await db.unbind_mc_id("KC", "456", "陆枫")
+        assert await db.bind_mc_id("ATS", "123", "独立账号") == MCBindingResult.CREATED
+        assert await db.bind_mc_id("KC", "456", "陆枫") == MCBindingResult.CREATED
         assert not await db.unbind_mc_id("ATS", "123", "陆枫")
         assert await db.unbind_mc_id("KC", "123", "陆枫")
         assert not await db.unbind_mc_id("KC", "123", "陆枫")
+        assert await db.get_mc_ids("KC", "123") == []
+        assert await db.get_mc_ids("ATS", "123") == ["独立账号"]
+        assert await db.get_mc_ids("KC", "456") == ["陆枫"]
+        results = await asyncio.gather(*(db.bind_mc_id("KC", "123", name) for name in ("甲", "乙", "丙")))
+        assert results.count(MCBindingResult.CREATED) == 1
+        assert results.count(MCBindingResult.SWITCHED) == 2
+        assert len(await db.get_mc_ids("KC", "123")) == 1
         assert not await db.get_user_by_qq("KC", "123")
         assert (await db._query("SELECT MAX(version) AS v FROM schema_version"))[0]["v"] == SCHEMA_VERSION
+    _with_db(run)
+
+
+def test_mc_v27_upgrade_keeps_latest_per_team_and_can_replay():
+    async def run(db):
+        await db._execute("ALTER TABLE mc_bindings DROP PRIMARY KEY, ADD PRIMARY KEY (home_team,owner_id,mc_id)")
+        await db._execute("UPDATE schema_version SET version=26")
+        for team, owner, name, created in (
+            ("KC", "123", "old", 100), ("KC", "123", "Ice", 200), ("KC", "123", "ice", 200),
+            ("KC", "456", "older", 110), ("KC", "456", "A", 120), ("FW", "123", "other", 90),
+        ):
+            await db._execute("INSERT INTO mc_bindings VALUES (%s,%s,%s,%s)", (team,owner,name,created))
+        # 模拟备份写入后中断。
+        await db._execute("CREATE TABLE mc_bindings_v26_extra LIKE mc_bindings")
+        await db._execute("INSERT INTO mc_bindings_v26_extra SELECT * FROM mc_bindings WHERE mc_id='old'")
+        await db._init_schema()
+        assert await db.get_mc_ids("KC","123") == ["ice"]
+        assert await db.get_mc_ids("KC","456") == ["A"]
+        assert await db.get_mc_ids("FW","123") == ["other"]
+        backup = await db._query("SELECT mc_id FROM mc_bindings_v26_extra")
+        assert sorted(row["mc_id"] for row in backup) == ["Ice", "old", "older"]
+        # 模拟主键已升级、版本号尚未写入。已切换或解绑的记录不能被备份覆盖。
+        assert await db.bind_mc_id("KC","123","Ice") == MCBindingResult.SWITCHED
+        assert await db.unbind_mc_id("KC","456","A")
+        await db._execute("UPDATE schema_version SET version=26")
+        await db._init_schema()
+        assert await db.get_mc_ids("KC","123") == ["Ice"]
+        assert await db.get_mc_ids("KC","456") == []
+        assert (await db._query("SELECT COUNT(*) AS n FROM mc_bindings_v26_extra"))[0]["n"] == 3
     _with_db(run)
 
 

@@ -45,6 +45,7 @@ def test_main_workflow_guides_identity_before_query_and_export():
     for command in ['/查ID', '/绑定ID "示例 玩家"', '/我的ID', '/我的战绩', '/战绩', '/排行', '/趋势', '/踢馆', '/导出']:
         assert command in text
     assert 'ID 不是靠 /绑定ID 凭空创建的' in text
+    assert '每人每队绑定一个 MC ID' in text and '改绑直接切换' in text
     assert '普通成员用 /结算' in text and '管理人员执行同一个命令会重新结算' in text
 
 
