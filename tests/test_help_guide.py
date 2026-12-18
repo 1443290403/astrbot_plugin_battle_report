@@ -45,8 +45,18 @@ def test_main_workflow_guides_identity_before_query_and_export():
     for command in ['/查ID', '/绑定ID "示例 玩家"', '/我的ID', '/我的战绩', '/战绩', '/排行', '/趋势', '/踢馆', '/导出']:
         assert command in text
     assert 'ID 不是靠 /绑定ID 凭空创建的' in text
-    assert '每人每队绑定一个 MC ID' in text and '改绑直接切换' in text
     assert '普通成员用 /结算' in text and '管理人员执行同一个命令会重新结算' in text
+
+
+@pytest.mark.parametrize('preview', [False, True])
+def test_main_group_help_ends_with_report_guidance(preview):
+    text = render_group_help('主群', 'a队', preview=preview)
+    footer = '本群可以查询；提交、改错和删除流程请看 /帮助 战报群。'
+    assert text.endswith(footer) and text.count(footer) == 1
+    assert '/绑定MC 云玩家  → 每人每队绑定一个 MC ID' in text.splitlines()
+    assert 'MC 指令不区分大小写' not in text
+    assert '/我的MC' in text and '/MC 云玩家' in text and '/解绑MC 云玩家' in text
+    assert '/帮助 全部' in text and '/帮助 命令' in text
 
 
 def test_setup_lists_only_needed_group_settings():
