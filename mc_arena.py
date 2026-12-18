@@ -15,9 +15,9 @@ import httpx
 
 BASE_URL = "https://sapi.moecube.com:444/ygopro/arena/"
 BEIJING = timezone(timedelta(hours=8))
-MIN_INTERVAL = 5
+HISTORY_INTERVAL = 3
 CACHE_SECONDS = 300
-GROUP_CAPACITY = 4
+GROUP_CAPACITY = 8
 PAGE_SIZE = 100
 MAX_PAGES = 10
 
@@ -224,7 +224,8 @@ class MCClient:
         self._clock = clock
         self._sleep = sleep
         self._lock = asyncio.Lock()
-        self._next = self._blocked = 0.0
+        self._history_lock = asyncio.Lock()
+        self._next_history = self._blocked = 0.0
         self._cache = OrderedDict()
         self._pending = {}
         self._groups = {}
@@ -266,11 +267,20 @@ class MCClient:
                 del self._groups[group]
 
     async def _request(self, path, **params):
-        async with self._lock:
+        if path != "history":
+            return await self._send_request(path, params)
+
+        # 全群共享历史请求间隔。等待时释放 HTTP 通道，让基础信息可以查询。
+        async with self._history_lock:
             self._check_available()
-            wait = self._next - self._clock()
+            wait = self._next_history - self._clock()
             if wait > 0:
                 await self._sleep(wait)
+            return await self._send_request(path, params)
+
+    async def _send_request(self, path, params):
+        async with self._lock:
+            # 等待期间另一个请求可能触发了全局暂停。
             self._check_available()
             try:
                 async with httpx.AsyncClient(transport=self._transport, timeout=10,
@@ -293,7 +303,8 @@ class MCClient:
                 self._blocked = self._clock() + 60
                 raise MCError("MC 接口暂时不可用，已暂停查询 1 分钟喵。") from exc
             finally:
-                self._next = self._clock() + MIN_INTERVAL
+                if path == "history":
+                    self._next_history = self._clock() + HISTORY_INTERVAL
 
     def _cached(self, key):
         item = self._cache.get(key)

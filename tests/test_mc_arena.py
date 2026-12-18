@@ -65,6 +65,7 @@ class Stub:
         self.calls = []
         self.callback = callback
         self.active = 0
+        self.last_history_end = None
         self.db = db or TestStore()
         self.client = mc.MCClient(self.db, transport=httpx.MockTransport(self.handle),
                                   clock=lambda: self.now, sleep=self.sleep)
@@ -76,10 +77,10 @@ class Stub:
     async def handle(self, request):
         assert self.active == 0
         assert request.method == "GET" and str(request.url).startswith(mc.BASE_URL)
-        if self.calls:
-            assert self.now >= self.calls[-1][0] + 0.5 + mc.MIN_INTERVAL
-        self.active += 1
         path, params = request.url.path.split("/")[-1], dict(request.url.params)
+        if path == "history" and self.last_history_end is not None:
+            assert self.now >= self.last_history_end + 3
+        self.active += 1
         self.calls.append((self.now, path, params))
         self.now += 0.5
         try:
@@ -91,6 +92,8 @@ class Stub:
             return httpx.Response(200, json=result)
         finally:
             self.active -= 1
+            if path == "history":
+                self.last_history_end = self.now
 
 
 def test_athletic_profile_uses_official_ratio_and_detects_missing_player():
@@ -421,6 +424,55 @@ def test_no_games_and_month_rollover_are_not_fetch_failures(tmp_path):
     asyncio.run(run())
 
 
+def test_only_history_has_a_three_second_interval_across_pages_and_groups():
+    async def run():
+        stub = _season_stub(_season(237))
+        await stub.client.report("陆枫", group="alpha", now=NOW)
+        # 模拟每次 HTTP 耗时 0.5 秒。资料查完即取第一页，其余页等 3 秒。
+        assert [(t, path) for t, path, _ in stub.calls] == [
+            (0, "user"), (0.5, "history"), (4, "history"), (7.5, "history")]
+        stub.callback = lambda path, params: USER if path == "user" else {"total": 0, "data": []}
+        await stub.client.report("玩家B", group="beta", now=NOW)
+        # 另一群立即查资料，资料所用时间也计入两次历史请求间的间隔。
+        assert [(t, path) for t, path, _ in stub.calls[4:]] == [(8, "user"), (11, "history")]
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("denied", [False, True])
+def test_waiting_history_allows_profile_requests_and_rechecks_cooldown(denied):
+    async def run():
+        stub = Stub(lambda path, _: httpx.Response(429) if denied and path == "user" else {})
+        client = stub.client
+        waiting, resume = asyncio.Event(), asyncio.Event()
+
+        async def pause(seconds):
+            assert seconds == 3
+            waiting.set()
+            await resume.wait()
+            stub.now += seconds - 0.5
+
+        client._sleep = pause
+        await client._request("history", username="A", page=1)
+        next_page = asyncio.create_task(client._request("history", username="A", page=2))
+        await asyncio.wait_for(waiting.wait(), timeout=2)
+        profile = asyncio.wait_for(client._request("user", username="B"), timeout=2)
+        if denied:
+            with pytest.raises(mc.MCError, match="限制"):
+                await profile
+        else:
+            assert await profile == {}
+        assert [(t, path) for t, path, _ in stub.calls] == [(0, "history"), (0.5, "user")]
+        resume.set()
+        if denied:
+            with pytest.raises(mc.MCError, match="休息"):
+                await next_page
+            assert len(stub.calls) == 2
+        else:
+            assert await next_page == {}
+            assert stub.calls[-1][:2] == (3.5, "history")
+    asyncio.run(run())
+
+
 def test_distinct_group_queues_are_bounded_and_interleave_without_http_overlap():
     async def run():
         ready, release = asyncio.Event(), asyncio.Event()
@@ -447,6 +499,7 @@ def test_distinct_group_queues_are_bounded_and_interleave_without_http_overlap()
         await asyncio.gather(*a, b)
         assert [(path, params["username"]) for _, path, params in stub.calls[:3]] == [
             ("user", "A0"), ("user", "B"), ("history", "A0")]
+        assert len(a) == 8  # 每群 1 个执行中，7 个等待
         assert len(stub.calls) == 2 * (mc.GROUP_CAPACITY + 1)
         assert not client._pending and not client._groups
     asyncio.run(run())

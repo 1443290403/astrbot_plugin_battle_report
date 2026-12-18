@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.43.0-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.43.1-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -241,7 +241,7 @@ MC 历史接口没有单独的对局 ID。系统用双方账号和结束时间�
 
 升级到 v1.43.0 后会自动建表，保留原有绑定。旧版 `mc_history` 文件没有双方账号和结束时间，升级后不再读写或自动删除。每个账号首次查询时重新同步本月对局，后续月份保留已入库的历史。
 
-战绩查询按群独立排队，每群最多 1 个账号查询进行中和 3 个等待。各群逐次轮候，每次只获取一个接口的一页数据。单个插件实例同时只发 1 个请求，上次完成后至少等 5 秒。相同账号的并发查询共享结果，成功结果缓存 5 分钟。遇到 403、429 时至少暂停 15 分钟，遵守更长的 Retry-After，超时不会自动重试。
+战绩查询按群独立排队，每群最多 8 个账号查询，含 1 个执行中和 7 个等待。单个插件实例同时只发 1 个请求。基础信息查询没有固定等待时间。各群共用对局历史请求间隔，上一页请求完成至少 3 秒后才能再查历史。若间隔已满，查完基础信息即可请求第一页。等待历史请求时，其他群仍可查询基础信息。相同账号的并发查询共享结果，成功结果缓存 5 分钟。遇到 403、429 时至少暂停 15 分钟，遵守更长的 Retry-After，超时不会自动重试。
 
 ### 📈 胜率走势 (/趋势)
 
@@ -554,7 +554,7 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.43.0 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.43.0.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.43.1 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.43.1.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
@@ -602,6 +602,11 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.43.1
+
+- MC 仅在相邻的对局历史请求之间保留 3 秒间隔。查询基础信息不会触发额外等待。
+- 每群查询队列从 4 个名额扩至 8 个，含正在执行的查询。
 
 ### v1.43.0
 
