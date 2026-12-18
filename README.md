@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.44.0-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.44.1-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -238,6 +238,10 @@
 | 首次同步、计数回退或新旧记录无法衔接 | 按需翻页至月初，每页 100 场，每次最多 10 页 |
 
 MC 历史接口没有单独的对局 ID。系统用双方账号和结束时间识别同一场，保留原始 A、B 顺序。双方都查询时只存一条对局记录，各自按实际所在方计算战绩。遇到缺页、重复或超出上限时会提示，保留上次完整同步的数据，不用残缺对局绘图。上游若更正历史但累计场次和胜负平都未改变，基本信息无法反映这类修订。
+
+**在 WebUI 查看队员绑定的 MC ID**
+
+用 AstrBot 管理员账号进入「队员管理」，选择战队后查询。每个角色的「MC ID」一行列出当前 QQ 在本队绑定的全部账号。页面只读取本地绑定，修改时由本人在主群使用 `/绑定MC` 或 `/解绑MC`。更换角色 QQ 后，页面按新 QQ 显示，原 QQ 的绑定仍归原账号。
 
 **在 WebUI 查看 MC 对局**
 
@@ -562,7 +566,7 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.44.0 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.44.0.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.44.1 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.44.1.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
@@ -610,6 +614,10 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.44.1
+
+- 「队员管理」分行显示参赛 ID 和本队绑定的 MC ID，支持一个队员显示多个账号。MC ID 只读，顺序与 `/我的MC` 一致。
 
 ### v1.44.0
 

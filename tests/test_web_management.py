@@ -14,7 +14,7 @@ MASTER={'Authorization':'Bearer test-master'}
 def prepare(site):
     site.db.get_webui_mc_battles=AsyncMock(return_value=dict(total=0,records=[]))
     site.db.get_webui_teams=AsyncMock(return_value=dict(total=1,records=[dict(team='a队',admins=['20000001'],groups=[],member_count=1,player_count=1)]))
-    site.db.get_webui_members=AsyncMock(return_value=dict(total=1,records=[dict(id='1',name='云 玩家',qq_id='20000001',players=['示例 ID'])]))
+    site.db.get_webui_members=AsyncMock(return_value=dict(total=1,records=[dict(id='1',name='云 玩家',qq_id='20000001',players=['示例 ID'],mc_ids=['Ice  Player', '陆枫'])]))
     site.db.get_webui_players=AsyncMock(return_value=dict(total=1,records=[dict(player_name='示例 ID',user_id='1',user_name='云 玩家',qq_id='20000001')]))
     site.db.set_team_admins=AsyncMock()
     site.db.save_webui_member=AsyncMock(return_value='1')
@@ -43,6 +43,8 @@ def test_core_management_reads_writes_and_automatic_password_accounts(site):
             for suffix in ['teams','members','players']:
                 result=await client.get(BASE+suffix,headers=MASTER,params=dict(team='a队',keyword='示例 ID',offset=30,limit=30))
                 assert result.status_code==200 and result.json()['total']==1
+                if suffix=='members':
+                    assert result.json()['records'][0]['mc_ids']==['Ice  Player', '陆枫']
             site.db.get_webui_members.assert_awaited_once_with('A队','示例 ID',30,30)
             result=await client.post(BASE+'teams',headers=MASTER,json=dict(team='a队',qqs=['20000001','20000001'],expected=[]))
             assert result.status_code==200 and result.json()['accounts_ready']

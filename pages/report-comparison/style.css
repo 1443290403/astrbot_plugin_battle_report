@@ -40,7 +40,7 @@ button.danger{background:#a12e3c}
 .superpre-panel p{margin:12px 0 0;overflow-wrap:anywhere}
 
 /* MC 对局 */
-body:has(#mc-view:not([hidden])) {padding-inline:clamp(12px,4vw,60px)}
+body:has(#mc-view:not([hidden]), #management-view:not([hidden])) {padding-inline:clamp(12px,4vw,60px)}
 #mc-view {padding-bottom:20px;font-variant-numeric:tabular-nums}
 #mc-view .section-heading {align-items:flex-start;flex-direction:row}
 #mc-view .section-heading p {margin:5px 0 0}
@@ -83,3 +83,8 @@ body:has(#mc-view:not([hidden])) {padding-inline:clamp(12px,4vw,60px)}
   .mc-player strong,.mc-score {font-size:13px}
   #mc-pagination button {padding:8px 10px}
 }
+
+#management-view .management-identity {max-width:100%}
+.member-ids {display:grid;grid-template-columns:48px minmax(0,1fr);align-items:baseline;gap:8px;margin-top:8px}
+.member-ids .management-tags {margin-top:0;min-width:0}
+.member-ids .management-tag {min-width:0;max-width:100%}

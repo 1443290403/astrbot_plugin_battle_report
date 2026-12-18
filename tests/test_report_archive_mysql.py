@@ -297,6 +297,37 @@ def test_management_team_overview_includes_admin_and_role_only_teams_and_bound_g
     run_db(check)
 
 
+def test_member_list_shows_only_current_team_and_qq_mc_bindings():
+    async def check(db):
+        first = await db.save_webui_member("KC", "红莲", "20000001")
+        await db.save_webui_member("KC", "Ice  Player", "")
+        await db.save_webui_member("KC", "别天", "20000002")
+        await db.save_webui_member("FW", "红莲", "20000001")
+        await db.bind_player_to_user("KC", "原参赛名", int(first))
+        for name in ("Ice  Player", "ice  player", "陆枫"):
+            await db.bind_mc_id("KC", "20000001", name)
+        await db.bind_mc_id("FW", "20000001", "其他队账号")
+        await db.bind_mc_id("KC", "other:20000001", "其他平台账号")
+        await db.bind_mc_id("KC", "20000003", "新QQ的账号")
+        page = await db.get_webui_members("KC", "", 0, 30)
+        assert page["total"] == 3
+        member, unlinked, unbound = page["records"]
+        assert member["mc_ids"] == await db.get_mc_ids("KC", "20000001")
+        assert set(member["mc_ids"]) == {"Ice  Player", "ice  player", "陆枫"}
+        assert member["players"] == ["原参赛名"]
+        assert unlinked["mc_ids"] == unbound["mc_ids"] == []
+        assert (await db.get_webui_members("FW", "", 0, 1))["records"][0]["mc_ids"] == ["其他队账号"]
+        await db.unbind_mc_id("KC", "20000001", "陆枫")
+        result = await db.get_webui_members("KC", "原参赛名", 0, 1)
+        assert set(result["records"][0]["mc_ids"]) == {"Ice  Player", "ice  player"}
+        await db.save_webui_member("KC", "红莲", "20000003", user_id=int(first),
+                                   expected=dict(name="红莲", qq_id="20000001"))
+        result = await db.get_webui_members("KC", "红莲", 0, 1)
+        assert result["records"][0]["mc_ids"] == ["新QQ的账号"]
+        assert len(await db.get_mc_ids("KC", "20000001")) == 2
+    run_db(check)
+
+
 def test_management_member_and_id_search_is_team_scoped_paginated_and_preserves_spaces():
     async def check(db):
         first=await db.save_webui_member('a队','云 玩家','20000001')

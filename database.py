@@ -1053,10 +1053,20 @@ class Database:
             slots=','.join(['%s']*len(rows))
             players=await self._query(f'SELECT user_id,player_name FROM player_ids WHERE home_team=%s AND user_id IN ({slots}) ORDER BY id',
                                      (home_team,*(r['id'] for r in rows)))
+            qq_ids = tuple(row['qq_id'] for row in rows)
             official_users = await self._query(f"""SELECT a.qq_id,a.appid,a.openid FROM official_user_accounts a
                 JOIN users u ON u.id = a.user_id AND u.qq_id = a.qq_id
-                WHERE a.qq_id IN ({slots}) ORDER BY a.appid""", tuple(row['qq_id'] for row in rows))
+                WHERE a.qq_id IN ({slots}) ORDER BY a.appid""", qq_ids)
+            # 与 /我的MC 一样，按本队和原 QQ 读取个人绑定，整页一次查询。
+            bindings = await self._query(
+                f"""SELECT owner_id,mc_id FROM mc_bindings
+                    WHERE home_team=%s AND owner_id<>'' AND owner_id IN ({slots})
+                    ORDER BY owner_id,created_at,mc_id""", (home_team, *qq_ids))
+            mc_by_qq = {}
+            for binding in bindings:
+                mc_by_qq.setdefault(binding['owner_id'], []).append(binding['mc_id'])
             for row in rows:
+                row['mc_ids'] = mc_by_qq.get(row['qq_id'], [])
                 row['players']=[p['player_name'] for p in players if p['user_id']==row['id']]
                 row['official_ids'] = [dict(appid=a['appid'], openid=a['openid'])
                                        for a in official_users if a['qq_id'] == row['qq_id']]

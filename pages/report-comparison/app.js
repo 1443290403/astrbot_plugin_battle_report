@@ -734,7 +734,7 @@ function activateView(next) {
   if(management){
     librarySequence++;$('management-keyword').value='';
     $('management-title').textContent=view==='teams'?'队伍管理':'队员管理';
-    $('management-description').textContent=view==='teams'?'查看战队资料与绑定群，设置多名管理员。':'按战队管理角色、QQ号及已有参赛ID。';
+    $('management-description').textContent=view==='teams'?'查看战队资料与绑定群，设置多名管理员。':'管理角色、QQ 号和参赛 ID，查看队员在本队绑定的 MC ID。';
     $('management-team-label').hidden=view!=='members';
     $('management-official-sync').hidden=view!=='members';
     $('management-keyword').placeholder=view==='teams'?'搜索战队名':'搜索角色、QQ或参赛ID';
@@ -1131,6 +1131,14 @@ function managementButton(label,handler){const button=node('button',label,'secon
 function appendOfficialIds(container, label, ids){
   for(const {appid,openid} of ids || [])container.append(node('p',`${label} ${openid}（AppID ${appid}）`,'hint'));
 }
+function memberIds(label, ids, emptyText = '未绑定') {
+  const line = node('div', null, 'member-ids');
+  const tags = node('div', null, 'management-tags');
+  for (const id of ids || []) tags.append(node('span', id, 'management-tag'));
+  if (!tags.childElementCount) tags.append(node('span', emptyText, 'hint'));
+  line.append(node('span', label, 'hint'), tags);
+  return line;
+}
 async function loadManagement(){
   if(pageRole!=='master' || !['teams','members'].includes(view))return;
   const version=++managementSequence,selected=view;
@@ -1159,9 +1167,9 @@ async function loadManagement(){
       }else{
         body.append(node('h3',row.name),node('p',`QQ：${row.qq_id || '未绑定'}`,'hint'));
         appendOfficialIds(body,'成员 OpenID',row.official_ids);
-        const ids=node('div',null,'management-tags');for(const player of row.players)ids.append(node('span',player,'management-tag'));
-        if(!row.players.length)ids.append(node('span','暂无参赛ID','hint'));body.append(ids);
-        actions.append(managementButton('编辑队员',()=>openMember({...row,team})),managementButton('管理ID',()=>openPlayers({...row,team})));
+        body.append(memberIds('参赛 ID', row.players),
+          memberIds('MC ID', row.mc_ids, row.qq_id ? '未绑定' : '未关联 QQ'));
+        actions.append(managementButton('编辑队员',()=>openMember({...row,team})),managementButton('管理参赛ID',()=>openPlayers({...row,team})));
       }
       card.append(body,actions);return card;
     }));
