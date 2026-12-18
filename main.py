@@ -485,7 +485,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.42.0")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.42.1")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -569,20 +569,25 @@ class BattleReportPlugin(Star):
     def _migrate_mc_defaults(self):
         """只更新与旧版出厂配置完全相同的平台勾选，保留手动配置及连接专属规则。"""
         save = getattr(self.config, "save_config", None)
-        marker = self.data_dir / "mc-defaults-v1"
+        marker = self.data_dir / "mc-defaults-v2"
         if not callable(save) or marker.exists():
             return
         changed = []
         try:
             defaults = self.config.get("platform_command_defaults", {})
+            checked_v1 = (self.data_dir / "mc-defaults-v1").exists()
             for kind in ("aiocqhttp", "other"):
                 rule = defaults.get(kind, {}) if isinstance(defaults, dict) else {}
                 if not isinstance(rule, dict) or rule.get("mode") != "仅开放勾选指令":
                     continue
                 old = rule.get("allowed_commands")
-                if old == list(platform_policy.PRE_MC_DEFAULTS[kind]):
+                # v1 对这个精确顺序已执行过迁移，随后手动取消勾选的不能重新开启。
+                if checked_v1 and old == list(platform_policy.PRE_MC_DEFAULTS[kind]):
+                    continue
+                upgraded = platform_policy.upgraded_mc_selection(kind, old)
+                if upgraded is not None:
                     changed.append((rule, old))
-                    rule["allowed_commands"] = list(platform_policy.DEFAULT_COMMANDS[kind])
+                    rule["allowed_commands"] = upgraded
             if changed:
                 save()
             marker.touch()
@@ -721,7 +726,16 @@ class BattleReportPlugin(Star):
         # 先行包处理器在 OneBot 上自行检查权限，以便回复未开放提示。
         if command in platform_policy.SUPERPRE_COMMANDS and getattr(event, "get_platform_name", lambda: "")() == "aiocqhttp":
             return True
-        return self._command_allowed(event, command)
+        if self._command_allowed(event, command):
+            return True
+        # MC 没勾选时只让标准指令入口解释缺少的权限，执行前仍须复核。
+        return command in platform_policy.MC_COMMANDS and bool(self._mc_whitelist_location(event))
+
+    def _mc_whitelist_location(self, event):
+        if getattr(event, "get_platform_name", lambda: "")() != "aiocqhttp":
+            return None
+        connection = str(getattr(event, "get_platform_id", lambda: "")() or "")
+        return platform_policy.mc_whitelist_location(self.config, connection)
 
     def _install_platform_permissions(self):
         from astrbot.core.star.star_handler import EventType, star_handlers_registry
@@ -930,6 +944,15 @@ class BattleReportPlugin(Star):
         if command is None:
             event.should_call_llm(True)
             has_handlers = self._filter_platform_handlers(event)
+            if self._debug_enabled:
+                key = platform_policy.match_command(event.get_message_str() or "")
+                if key in platform_policy.MC_COMMANDS:
+                    selected = any(platform_policy.handler_command(h) == key for h in
+                                   (event.get_extra("activated_handlers") or []))
+                    logger.info("[MC 指令] command=%s platform=%s connection=%s wake=%s allowed=%s selected=%s",
+                                key, event.get_platform_name(), event.get_platform_id(),
+                                getattr(event, "is_at_or_wake_command", False),
+                                self._command_allowed(event, key), selected)
             if event.get_platform_name() in QUEUE_PLATFORMS and not has_handlers:
                 event.stop_event()
                 event.clear_result()
@@ -2245,6 +2268,13 @@ class BattleReportPlugin(Star):
 
     async def _mc_command(self, event, command):
         try:
+            if not self._command_allowed(event, command):
+                location = self._mc_whitelist_location(event)
+                if location:
+                    yield event.plain_result(
+                        f"当前连接未开放 /{command}。请管理员在战报插件「{location} → 允许的指令」"
+                        f"勾选「{command}」并保存喵。")
+                return
             err, home = await self._require_home(event, main_only=True)
             if err:
                 yield event.plain_result(err)
@@ -2253,6 +2283,9 @@ class BattleReportPlugin(Star):
             connection = getattr(event, "get_platform_id", lambda: "")()
             group = (platform, connection, str(event.get_group_id()))
             payload = _strip_command(event.get_message_str(), (command, "/" + command))
+            if command == "MC" and not payload:
+                yield event.plain_result("用 /MC 名字 查询指定账号，用 /我的MC 查看自己绑定的账号喵。")
+                return
             if command != "MC":
                 owner = await self._identity_qq(event)
                 if not owner:
@@ -2294,6 +2327,8 @@ class BattleReportPlugin(Star):
                     if name in await self.db.get_mc_ids(home, owner):
                         yield event.plain_result(f"你已绑定 MC「{name}」，用 /我的MC 查询喵。")
                         return
+                    if not self._mc.has_profile(name):
+                        yield event.plain_result("正在核对 MC ID，完成后会回复绑定结果喵。")
                     await self._mc.profile(name, group=group)
                     added = await self.db.bind_mc_id(home, owner, name)
                     label = "绑定成功" if added else "已绑定"

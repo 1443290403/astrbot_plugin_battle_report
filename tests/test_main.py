@@ -4563,9 +4563,16 @@ def test_mc_binding_self_only_checks_id_and_unbinds_without_network(plugin_modul
     obj.db.get_mc_ids = AsyncMock(return_value=[])
     obj.db.bind_mc_id = AsyncMock(return_value=True)
     obj.db.unbind_mc_id = AsyncMock(return_value=True)
-    obj._mc = SimpleNamespace(profile=AsyncMock())
+    obj._mc = SimpleNamespace(profile=AsyncMock(), has_profile=lambda name: False)
     ev = event('/绑定mc "MiXeD  Name"')
-    assert '成功' in asyncio.run(collect(obj.bind_mc(ev)))[0]
+
+    async def check_binding():
+        replies = obj.bind_mc(ev)
+        assert '正在核对' in await anext(replies)
+        obj._mc.profile.assert_not_awaited()
+        assert '成功' in (await collect(replies))[0]
+
+    asyncio.run(check_binding())
     obj.db.bind_mc_id.assert_awaited_once_with('KC', '10001', 'MiXeD  Name')
     obj.db.get_mc_ids.return_value = ['MiXeD  Name']
     assert '已绑定' in asyncio.run(collect(obj.bind_mc(ev)))[0]
@@ -4573,7 +4580,7 @@ def test_mc_binding_self_only_checks_id_and_unbinds_without_network(plugin_modul
     obj.db.unbind_mc_id.assert_awaited_once_with('KC', '10001', 'MiXeD  Name')
     obj._mc.profile.assert_awaited_once_with('MiXeD  Name', group=('aiocqhttp', '', '100'))
     obj._mc.profile.side_effect = plugin_module.MCError('没查到这个 MC ID')
-    assert '没查到' in asyncio.run(collect(obj.bind_mc(event('绑定MC 错名'))))[0]
+    assert '没查到' in asyncio.run(collect(obj.bind_mc(event('绑定MC 错名'))))[-1]
     assert '请用' in asyncio.run(collect(obj.bind_mc(event('/绑定MC'))))[0]
     assert obj.db.bind_mc_id.await_count == 1
 
@@ -4612,6 +4619,10 @@ def test_mc_mapped_official_uses_verified_qq_and_main_group_only(plugin_module, 
     obj.db.get_group_chat_type_setting.side_effect = lambda gid: '主群' if gid == '789' else None
     obj.db.get_official_identity = AsyncMock(return_value=None)
     obj.db.get_mc_ids = AsyncMock(return_value=[])
+    assert asyncio.run(collect(obj.my_mc(ev))) == []
+    obj.db.get_official_identity.assert_not_awaited()
+    obj.config['platform_command_profiles'] = [
+        {'platform_ids': ['official-1'], 'mode': '仅开放勾选指令', 'allowed_commands': ['我的MC']}]
     assert '关联原 QQ' in asyncio.run(collect(obj.my_mc(ev)))[0]
     obj.db.get_mc_ids.assert_not_awaited()
     obj.db.get_official_identity.return_value = {'qq_id': '12345'}
@@ -4640,3 +4651,83 @@ def test_mc_default_upgrade_respects_manual_permissions(plugin_module, tmp_path)
     onebot['allowed_commands'] = old
     obj._migrate_mc_defaults()
     assert onebot['allowed_commands'] == old
+
+
+@pytest.mark.parametrize("version", ["1.35", "1.37", "1.41"])
+def test_mc_repairs_historical_selections_skipped_by_v1_once(plugin_module, tmp_path, version):
+    class Config(dict):
+        save_config = Mock()
+
+    obj = plugin(plugin_module, tmp_path)
+    policy = plugin_module.platform_policy
+    (tmp_path / "mc-defaults-v1").touch()
+    selected = list(policy.LEGACY_ONEBOT_DEFAULTS)
+    if version == "1.35":
+        selected.remove("自动记录")
+    elif version == "1.41":
+        selected = sorted(policy.PRE_MC_DEFAULTS["aiocqhttp"])
+    default = {"mode": "仅开放勾选指令", "allowed_commands": selected}
+    obj.config = Config(platform_command_defaults={"aiocqhttp": default})
+    obj._migrate_mc_defaults()
+    assert set(default["allowed_commands"]) == set(selected) | policy.MC_COMMANDS
+    obj.config.save_config.assert_called_once()
+    default["allowed_commands"] = selected
+    obj._migrate_mc_defaults()
+    assert default["allowed_commands"] == selected
+
+
+@pytest.mark.parametrize("prefix,handler", [
+    ("", "query_mc"), ("我的", "my_mc"), ("绑定", "bind_mc"), ("解绑", "unbind_mc"),
+])
+@pytest.mark.parametrize("override", [True, False])
+def test_mc_disabled_whitelist_reports_correct_scope_without_accessing_services(
+        plugin_module, tmp_path, prefix, handler, override):
+    obj = plugin(plugin_module, tmp_path)
+    obj._mc = Mock()
+    obj._require_home = AsyncMock()
+    ev = event("/" + prefix + "mc 陆枫")
+    ev.get_platform_id = lambda: "platform-A"
+    ev.get_platform_name = lambda: "aiocqhttp"
+    rule = {"mode": "仅开放勾选指令", "allowed_commands": ["战绩"]}
+    if override:
+        set_platform_commands(obj, ev, ["战绩"])
+        expected = "平台指令配置"
+    else:
+        obj.config["platform_command_defaults"] = {"aiocqhttp": rule}
+        expected = "平台默认权限"
+    registry = sys.modules["astrbot.core.star.star_handler"].star_handlers_registry
+    obj._install_platform_permissions()
+    gate = next(h for h in registry.handlers if h.handler_name == "official_queue_cmd")
+    target = next(h for h in registry.handlers if h.handler_name == handler)
+    assert not obj._command_allowed(ev, prefix + "MC")
+    assert target.event_filters[0].filter(ev, {})
+    handlers = [gate, target]
+    ev.set_extra("activated_handlers", handlers)
+    asyncio.run(obj.official_queue_cmd(ev))
+    assert handlers == [gate, target]
+    out = asyncio.run(collect(getattr(obj, handler)(ev)))
+    assert len(out) == 1 and expected in out[0] and f"未开放 /{prefix}MC" in out[0]
+    set_platform_commands(obj, ev, [], "全部屏蔽")
+    assert not target.event_filters[0].filter(ev, {})
+    assert asyncio.run(collect(getattr(obj, handler)(ev))) == []
+    obj._require_home.assert_not_awaited()
+    assert not obj._mc.mock_calls
+
+
+def test_mc_bare_usage_and_debug_routing_are_local(plugin_module, tmp_path, caplog):
+    obj = plugin(plugin_module, tmp_path)
+    obj._mc = Mock()
+    obj.db.get_group_chat_type_setting.return_value = "主群"
+    assert "/我的MC" in asyncio.run(collect(obj.query_mc(event("/Mc"))))[0]
+    ev = event("/mc SecretName")
+    ev.get_platform_name = lambda: "aiocqhttp"
+    ev.get_platform_id = lambda: "test"
+    ev.set_extra("activated_handlers", [])
+    with caplog.at_level(logging.INFO):
+        asyncio.run(obj.official_queue_cmd(ev))
+        assert "[MC 指令]" not in caplog.text
+        obj.config["debug_mode"] = True
+        asyncio.run(obj.official_queue_cmd(ev))
+    assert "command=MC" in caplog.text and "selected=False" in caplog.text
+    assert "SecretName" not in caplog.text
+    assert not obj._mc.mock_calls

@@ -190,6 +190,21 @@ PRE_MC_DEFAULTS = {kind: tuple(c for c in commands if c not in MC_COMMANDS)
 LEGACY_ONEBOT_DEFAULTS = tuple(c for c in PRE_MC_DEFAULTS['aiocqhttp'] if c not in SUPERPRE_COMMANDS)
 
 
+def upgraded_mc_selection(kind, selected):
+    """只识别实际发布过的默认勾选集合。界面保存时可能改变顺序。"""
+    if kind not in ('aiocqhttp', 'other') or not isinstance(selected, list):
+        return None
+    if not all(isinstance(c, str) for c in selected):
+        return None
+    candidates = [set(PRE_MC_DEFAULTS[kind])]
+    if kind == 'aiocqhttp':
+        # v1.37 尚无先行包，v1.35/36 还没有单独的自动记录项。
+        candidates.extend([set(LEGACY_ONEBOT_DEFAULTS), set(LEGACY_ONEBOT_DEFAULTS) - {'自动记录'}])
+    if set(selected) not in candidates:
+        return None
+    return [c for c in DEFAULT_COMMANDS[kind] if c in selected or c in MC_COMMANDS]
+
+
 def handler_command(handler):
     # 注册全名在实例绑定和显示名修改后保持不变，优先使用它识别入口。
     module = getattr(handler, 'handler_module_path', None)
@@ -229,6 +244,23 @@ def matched_profile(config, platform_id):
         ids = profile.get('platform_ids', [])
         if isinstance(ids, list) and platform_id in {str(v).strip() for v in ids}:
             return profile
+    return None
+
+
+def mc_whitelist_location(config, platform_id):
+    """OneBot 启用了部分指令时，提示管理员修改真正生效的那份名单。"""
+    rule = matched_profile(config, platform_id)
+    if rule is not None:
+        location = '平台指令配置 → 当前连接'
+    else:
+        defaults = config.get('platform_command_defaults')
+        rule = defaults.get('aiocqhttp') if isinstance(defaults, dict) else None
+        location = '平台默认权限 → SnowLuma / OneBot默认'
+    if not isinstance(rule, dict) or rule.get('mode', '仅开放勾选指令') != '仅开放勾选指令':
+        return None
+    allowed = rule.get('allowed_commands')
+    if isinstance(allowed, list) and allowed:
+        return location
     return None
 
 

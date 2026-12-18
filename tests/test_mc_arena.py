@@ -86,7 +86,9 @@ def test_month_pagination_beijing_boundary_dp_side_and_cache(tmp_path):
     async def run():
         stub = Stub(respond)
         client = stub.client
+        assert not client.has_profile("陆枫")
         await client.profile("陆枫", group="one")
+        assert client.has_profile("陆枫")
         report = await client.report("陆枫", group="one", now=NOW)
         assert report.history.monthly.cells() == ("1", "1", "1", "33.33%")
         assert [v for _, v in report.history.points] == [1339.25, 1350, 1368.5]

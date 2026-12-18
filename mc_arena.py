@@ -238,6 +238,9 @@ class MCClient:
     def has_report(self, name):
         return self._cached((name, datetime.now(BEIJING).strftime("%Y-%m"))) is not None
 
+    def has_profile(self, name):
+        return self._cached((name, "user")) is not None
+
     async def _shared(self, key, fetch):
         value = self._cached(key)
         if isinstance(value, MCNotFound):
@@ -278,8 +281,7 @@ class MCClient:
         return await self._shared((name, "user"), fetch)
 
     async def profile(self, name, *, group):
-        key = (name, "user")
-        if self._cached(key) is not None or key in self._pending:
+        if self.has_profile(name) or (name, "user") in self._pending:
             return await self._profile(name)
         async with self._turn(group):
             return await self._profile(name)

@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.42.0-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.42.1-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -221,6 +221,10 @@
 | `/解绑MC 陆枫` | 只移除自己在本队的绑定 |
 
 个人列表按战队和本人账号保存，与战报参赛 ID 相互独立。绑定只方便查询，不验证 MC 账号所有权。官机启用这些指令后，通过已关联的原 QQ 取同一份列表。自定义平台权限的用户请在允许的指令中勾选以上四项。
+
+例如在主群发送 `/绑定mc 陆枫`。需要联网时会先收到核对提示，再收到绑定结果。发送 `/mc` 可查看查询用法，不访问 MC 接口。
+
+如果 SnowLuma 提示「当前连接未开放」，按提示到对应的「允许的指令」勾选所需的 MC 指令并保存。连接专属规则优先于平台默认权限。升级会识别旧版默认名单，即使勾选顺序不同也能补齐 MC 指令。自定义权限和连接专属配置会保留。排查唤醒时可以临时打开插件调试模式，检查 `[MC 指令]` 日志，详见[平台指令配置](PLATFORM_COMMAND_GUIDE.md#mc-竞技场)。
 
 战绩卡展示累计胜负、平局、胜率、当前 D.P 和竞技排名。本月按北京时间对局开始时间统计，胜率沿用 MC 的胜场除以总场次，平局计入分母。曲线按时间先后展示最近最多 100 场竞技对局的赛后 D.P，可跨月。月统计会继续翻页，每页 100 场，最多 10 页。遇到缺页、重复或超出上限，月数据留空并说明原因，已完整取得的首屏走势仍保留。
 
@@ -537,7 +541,7 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.42.0 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.42.0.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.42.1 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.42.1.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
@@ -585,6 +589,11 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.42.1
+
+- 修复旧版默认权限顺序变化或跨版本升级时，SnowLuma 上 MC 指令被静默拦截的问题。部分开放的 OneBot 连接漏勾 MC 时，回复对应的配置位置。
+- 绑定需要联网时先回复核对提示，单发 `/mc` 可查看用法。主群限制和 MC 限频保持不变。
 
 ### v1.42.0
 
