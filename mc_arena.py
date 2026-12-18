@@ -18,7 +18,6 @@ CACHE_SECONDS = 300
 GROUP_CAPACITY = 4
 PAGE_SIZE = 100
 MAX_PAGES = 10
-TREND_SIZE = 100
 
 
 class MCError(Exception):
@@ -78,9 +77,11 @@ class Report:
             lines.append(f"{period}  {wins} 胜  {losses} 负  {draws} 平  胜率 {rate}")
         if self.history.note:
             lines.append(self.history.note)
-        pts = self.history.points
+        pts = self.history.points[-8:]
         if pts:
-            lines.append("近期 D.P  " + " → ".join(f"{pt:.2f}" for _, pt in pts[-8:]))
+            lines.append(f"本月 D.P（最近 {len(pts)} 场）  " + " → ".join(f"{pt:.2f}" for _, pt in pts))
+        elif self.history.monthly is not None:
+            lines.append("本月暂无竞技场对局记录。")
         return "\n".join(lines)
 
 
@@ -136,7 +137,7 @@ def _game(row, name):
     else:
         raise ValueError
     # pta_ex / ptb_ex 是赛前分，走势图使用本人赛后分。
-    return _start(row), outcome, _number(row["pta" if name == a else "ptb"])
+    return outcome, _number(row["pta" if name == a else "ptb"])
 
 
 def _retry_after(value):
@@ -293,7 +294,8 @@ class MCClient:
             except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
                 self._blocked = max(self._blocked, self._clock() + 60)
                 note = "历史数据格式异常，暂时无法统计本月战绩喵。"
-            # 后续页失败仍能画出已完整读取的第一页，月统计则留空。
+            # 后续页失败时只展示已完整读取的页，月统计留空。
+            points.sort(key=lambda p: p[0])
             history = History(monthly, tuple(points), note)
             return Report(name, profile, history, now)
 
@@ -318,23 +320,22 @@ class MCClient:
                 raise MCError("查询期间对局数发生变化，请稍后再查喵。")
             total = size
             older = False
-            recent = []
+            page_points = []
             for row in rows:
-                started, outcome, dp = _game(row, name)
+                started = _start(row)
+                if started < month:
+                    older = True
+                    continue
                 identity = (started, row.get("end_time"), row["usernamea"], row["usernameb"])
                 if identity in seen:
                     raise MCError("历史分页出现重复，请稍后再查喵。")
                 seen.add(identity)
                 if started > now:
                     continue
-                if started < month:
-                    older = True
-                else:
-                    counts[outcome] += 1
-                if page == 1:
-                    recent.append((started, dp))
-            if page == 1:
-                points.extend(sorted(recent, key=lambda p: p[0])[-TREND_SIZE:])
+                outcome, dp = _game(row, name)
+                counts[outcome] += 1
+                page_points.append((started, dp))
+            points.extend(page_points)
             if older or (total is not None and len(seen) >= total):
                 break
             if total is None and len(rows) < PAGE_SIZE:

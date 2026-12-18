@@ -613,7 +613,7 @@ v1.31.1：设置管理员成功后同步密码账号；DB就绪后用`get_team_a
 - 四个入口统一使用 `_require_home(main_only=True)`。先检查禁群、战队、主群属性，再读取绑定或访问 MC。QQ 官方端可继承已配对群的设置，个人操作只取已验证的原 QQ。非 QQ 平台将适配器名加入用户标识。绑定仅作个人查询列表，不能作为账号归属证明，不参与本地角色聚合或权限判断。
 - 每次绑定一个名字，复用 `single_name` 保留账号大小写及内部空格。保留 1 至 64 个可见字符的输入限制。直接调用 `bind_mc_id`，由 `mc_bindings` 的主键处理重复提交，根据插入结果只回一条绑定成功或已绑定的消息。账号查不到时仅在查询时提示，保留原绑定。个人查询每页最多五个账号，逐个返回，一项失败不丢失其他账号。公开查询无需绑定。
 - 参照 [MyCard 服务端](https://github.com/mycard/ygopro-arena-revive/blob/aef690fdd42cff1b04570a15a7c43c0805395b01/src/app.service.ts#L1484-L1610) 与 [官方战绩页](https://github.com/mycard/ygopro-arena-web/blob/301f9b722a1fc670c20d894e9e7521bd908575e4/src/components/Profile.vue#L22-L49)。`user` 使用 `pt`、`arena_rank` 和 `athletic_*`。累计胜率优先取百分数 `athletic_wl_ratio`。竞技记录为空、无排名且仅有默认 1000 分时提示未查到。
-- `history` 取 `type=1&page_num=100&page=N`，按 `start_time` 倒序读取 `data` 到上月或 `total`。对局开始时间转北京时间，`winner` 与双方名字匹配，平局计入胜率分母。按本人在 A 或 B 侧取 `pta` 或 `ptb` 赛后分。最近 100 场按时间正序绘图，可以跨月。满 10 页仍未覆盖全月、缺页、重复、数据异常或限流时月值留空，不以部分记录代替整月。图片失败回退文字。
+- `history` 取 `type=1&page_num=100&page=N`，按 `start_time` 倒序读取 `data` 到上月或 `total`。对局开始时间转北京时间，`winner` 与双方名字匹配，平局计入胜率分母。按本人在 A 或 B 侧取 `pta` 或 `ptb` 赛后分。月统计和 D.P 走势仅使用北京时间本月 1 日零点至查询时刻的同一批对局。每页解析成功后合并本月数据，按开始时间正序绘图。遇到上月或更早记录后不再请求下一页，不为画图增加请求。本月无对局时隐藏曲线，保留累计数据。满 10 页仍未覆盖全月、缺页、重复、数据异常或限流时月值留空，走势只展示完整页中已获取的本月对局并标注数据不全。图片失败回退文字，列出本月最近最多 8 场的 D.P。
 - 仅战绩查询按平台、连接、群标识独立排队，单群含执行中最多 4 个不同任务。全插件实例共享 FIFO 请求锁，每次最多 1 个 HTTP 请求，完成后至少间隔 5 秒。相同账号共享在途请求、资料和按月区分的查询结果。成功和未找到均缓存 300 秒，历史不完整缓存 60 秒。只读固定官方端点，禁止自动重试和跟随重定向。403、429 及带 Retry-After 的 503 全局暂停至少 900 秒，按更长的服务端要求等待。超时等异常暂停 60 秒。缓存和节流状态仅在本插件实例有效。开发及回归只用本地模拟响应验证并发行为，禁止对官网压测。
 
 
@@ -935,7 +935,7 @@ year = now.year - 1 if month > now.month else now.year
 | **F-40** | `/等车ID 角色或参赛ID`、`/确认关联 确认码`、`/解除官方关联` | request_official_link / confirm_official_link / revoke_official_links / _identity_qq | 原 QQ 确认 OpenID 对原用户的关联；两端同一原 QQ 身份和已有全部插件权限；保留原 QQ/角色/参赛 ID，支持即时撤销，不信任旧 JSON 展示关联 | M-02、M-03、M-10 | official_user_accounts / official_link_requests；schema v20 |
 | **F-41** | QQ群命令与默认对话隔离 | OfficialQueueFilter / official_queue_cmd / command_guard | 群内斜杠命令及已注册裸命令不回落默认LLM；保留插件分发、原参数及普通聊天，不依赖chat前缀 | M-10 | 不写数据库/队列 |
 | **F-55** | 指令大小写兼容 | `_letter_aliases` / `_strip_command` / `platform_policy.match_command` / `_auto_record_action` / `official_queue.parse_command` | 普通命令和自定义入口接受大小写混输，每条消息按对应标准指令分发一次 | M-03、M-10、F-42 | 沿用原指令的数据操作 |
-| **F-56** | `/绑定MC`、`/解绑MC`、`/我的MC`、`/MC` | `_mc_command`、`mc_arena.MCClient`、`chart.make_mc_image` | 主群内本地管理个人列表，仅战绩查询按群排队、按实例限频 | M-02、M-03、M-10、M-11 | mc_bindings |
+| **F-56** | `/绑定MC`、`/解绑MC`、`/我的MC`、`/MC` | `_mc_command`、`mc_arena.MCClient`、`chart.make_mc_image` | 主群内本地管理个人列表，查询累计及本月战绩、本月 D.P 走势，查询按群排队、按实例限频 | M-02、M-03、M-10、M-11 | mc_bindings |
 | **F-42** | 平台默认权限／平台指令配置 | platform_policy / PlatformCommandPermissionFilter / official_queue_cmd | QQ官方、SnowLuma/OneBot及其他平台默认配置直接展示并可编辑，连接专属规则首个精确匹配优先；前置静默过滤、动态轮次和AI工具共用权限，其他插件保留 | M-10、M-11 | 插件配置，无SQL或队列迁移 |
 | **F-43** | `/呼叫全体` / 呼叫全体按钮 | OneBotCallAll / _call_all_onebot / WaitingQueues.execute / F-52 | 默认由SnowLuma发送原生@全体友谊邀请，官方文字命令默认静默；按钮改为回调无@，详见F-52；同群30分钟持久化冷却，成功回执后存档，失败／超时／取消不占冷却且不补发；手动开放官方时保留原面板与隐藏按钮规则 | M-01、M-10 | 独立onebot_call_all.json版本1；原官方JSONv2可选call_all_until，无SQL迁移 |
 | **F-44** | AstrBot 后台战报核对 WebUI | ComparisonWebUI / ComparisonJobs / report_site / report_comparison | 固定站点完整分页，请求至少间隔 5 秒。按战队和月份核对，支持原文、进度、取消、历史与 JSON。比赛日期和发布日期分别校验，完整抓取后发布结果 | M-01、M-02、M-04、M-09、M-10 | report_comparisons 任务 JSON，完整抓取后调用 F-45 |
@@ -1159,7 +1159,7 @@ year = now.year - 1 if month > now.month else now.year
 | 你要做的事 | 必须同步修改 | 容易漏的点 |
 |---|---|---|
 | **新增含字母的命令或别名** | 核对 AstrBot 注册、插件过滤器、平台目录、参数提取及帮助示例 | 覆盖大小写混输、唤醒前缀已被剥离、权限拒绝、相似词和参数原文 |
-| **MC 查询与绑定** | 同步身份解析、群限制、平台勾选、ID 输入格式及主群帮助。绑定只写本地，查询处理 API 数据、缓存、限频及图文 | 验证队列满或接口冷却时仍能绑定。模拟跨群公平调度、同名去重、分页边界、失败冷却，禁止对真实 MC 服务做并发测试 |
+| **MC 查询与绑定** | 同步身份解析、群限制、平台勾选、ID 输入格式及主群帮助。绑定只写本地，查询处理 API 数据、缓存、限频及图文 | 验证队列满或接口冷却时仍能绑定。模拟跨群公平调度、同名去重、月统计与走势范围一致、分页边界、失败冷却，禁止对真实 MC 服务做并发测试 |
 | **改跨平台身份** | ① 两张关联表、唯一键与确认事务/原 QQ 撤销 ② _identity_qq 的 AppID 隔离和无身份拒绝 ③ _is_super_admin 异步调用全链、team_admin 与 own-ID/改名/我的战绩 ④ 等车资料优先已验证身份 ⑤ 确认/撤销的平台限制、哈希/过期/重放、同名与首次设置回归、帮助及文档 | 不能用公开角色名或旧 JSON 别名授权，不能覆盖 users.qq_id；原 QQ 权限实时判断，不能丢掉或扩大原授权 |
 | **改官机 OpenID 同步** | ① 核心 WebUI 管理员鉴权及选中战队 ② 增强插件公开 API 的 AppID 作用域、SnowLuma 群号和 QQ 核验 ③ 绑定事务、同 QQ 多角色的冲突校验和重复同步 ④ 已配对群设置读取与群禁用检查 ⑤ WebUI 回执、两处列表和安装文档 | 保留原身份关联、原角色和 QQ 归属，候选映射须先确认，呼叫全体沿用显式群映射 |
 | **改平台指令权限** | ① platform_policy 指令目录/别名/动作映射、可编辑协议默认及连接覆盖优先级 ② 构造期前置过滤与运行期防御过滤、队列及AI工具同权限 ③ schema 模板/选项与 README/本表/使用指南 ④ 多实例、参数异常、默认行为及真实框架分发验证 | 不绕过原角色/群权限，不改第三方处理器，不把连接ID当QQ号；新增指令同步目录 |
@@ -1499,7 +1499,7 @@ WHERE d.score_a = 0 AND d.score_b = 0 AND m.winner <> ''
 |---|---|
 | `test_main.py`、`test_platform_policy.py`、`test_official_queue.py` | 注册后的指令及别名和权限目录一致，ID 各种写法、自动记分开关、等车动作与车次编号、混合大小写参数保真及相似指令拒绝 |
 | `test_main.py` MC 指令升级 | 旧名单及顺序修复、保留手动设置、专属规则优先、全屏蔽、拒绝时不访问数据库或网络、本地绑定与重复提交、队列满或冷却期间绑定、无参数用法与调试日志脱敏 |
-| `test_mc_arena.py`、`test_main.py`、`test_database_stats.py` | MC 使用 MockTransport 和模拟时钟验证双方赛后积分、跨月分页、缓存、各群独立排队、全局限频和失败处理。另测群权限、官机身份、自助绑定、迁移重放及图片与文字输出 |
+| `test_mc_arena.py`、`test_main.py`、`test_database_stats.py` | MC 使用 MockTransport 和模拟时钟验证双方赛后积分、本月走势的月初边界、无对局、超过 100 场、部分页失败、缓存、各群独立排队、全局限频和失败处理。另测群权限、官机身份、自助绑定、迁移重放及图片与文字输出 |
 | `test_main.py` 战报提交回执 | 自动与显式提交、前置检查、引用读取、重复 ID、写库失败、原文空格、混合批次顺序与 SnowLuma 合并转发 |
 | `test_database_stats.py`、`test_main.py` 与 `test_team_webui.py` | 本地删除事务、群内本人按 ID 删除和撤销、他人和跨群限制、管理员授权与撤权、并发重复删除、对局清理、原文逐字返回与旧记录缺原文 |
 | `test_superpre.py`、`test_main.py` 与 `test_web_management.py` | 官方链接、流式字节进度、备用源与取消、失败保留缓存、群下载回执和并发去重、子文件夹核对、删除后重传及查询失败、OneBot 超管和群聊权限、后台进度接口鉴权及数据库离线读取 |
@@ -1625,7 +1625,7 @@ v1.19.3 验证：**684 项通过、1 项跳过**。覆盖真实排表/记录/轮
 
 ## 13. 运维与版本
 
-- **版本号有三处，必须同步改**：`metadata.yaml` 的 `version`、`main.py` 的 `@register(..., "1.42.1")`、`README.md` 第 3 行的版本徽章（实际漏改的就是这一处）
+- **版本号有三处，必须同步改**：`metadata.yaml` 的 `version`、`main.py` 的 `@register(..., "1.42.3")`、`README.md` 第 3 行的版本徽章（实际漏改的就是这一处）
 - **部署**：插件目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`，管理面板启用（`requirements.txt` 自动装 `aiomysql`、`Pillow`）
 - **启动即迁移**：`initialize()` 建库建表 + 跑 `_init_schema` 迁移；迁移异常会导致全插件"数据库未连接"
 - **凭据**：MySQL 密码存于 `data/config/astrbot_plugin_battle_report_config.json`；本仓库是公开仓库，勿把生产凭据写入代码或提交

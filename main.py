@@ -485,7 +485,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.42.2")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.42.3")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -2262,7 +2262,7 @@ class BattleReportPlugin(Star):
 
     @filter.command("MC", alias=_letter_aliases("", "MC"))
     async def query_mc(self, event: AstrMessageEvent):
-        """查询任意 MC ID 的竞技战绩与 D.P 走势。"""
+        """查询任意 MC ID 的竞技战绩与本月 D.P 走势。"""
         async for result in self._mc_command(event, "MC"):
             yield result
 

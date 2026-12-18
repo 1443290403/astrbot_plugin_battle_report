@@ -103,7 +103,45 @@ def test_month_pagination_beijing_boundary_dp_side_and_cache(tmp_path):
     asyncio.run(run())
 
 
-def test_more_than_100_this_month_includes_all_games_and_limits_chart():
+def test_trend_and_stats_only_use_this_month_on_a_mixed_page():
+    def respond(path, params):
+        if path == "user":
+            return USER
+        assert params["page"] == "1"
+        return {"total": 200, "data": [
+            game((NOW + timedelta(minutes=1)).isoformat(), dp=1999),
+            game(NOW.isoformat(), side="b", dp=1350),
+            game("2026-11-30T16:00:00Z", dp=1300),
+            game("2026-11-30T15:59:59Z", winner="对手", dp=1299),
+        ]}
+
+    async def run():
+        stub = Stub(respond)
+        report = await stub.client.report("陆枫", group="one", now=NOW)
+        assert report.history.monthly.cells() == ("2", "0", "0", "100.00%")
+        assert [dp for _, dp in report.history.points] == [1300, 1350]
+        assert "本月 D.P" in report.text() and "1300.00 → 1350.00" in report.text()
+        assert "1299" not in report.text() and "1999" not in report.text()
+        assert len(stub.calls) == 2
+    asyncio.run(run())
+
+
+def test_only_older_games_show_no_trend_but_keep_lifetime_stats(tmp_path):
+    async def run():
+        stub = Stub(lambda path, _: USER if path == "user" else {
+            "total": 500, "data": [game("2026-11-30T15:59:59Z", dp=1299)]})
+        report = await stub.client.report("陆枫", group="one", now=NOW)
+        assert report.history.monthly.cells() == ("0", "0", "0", "—")
+        assert not report.history.points and not report.history.note
+        assert report.profile.results.wins == 63 and report.profile.dp == 1368
+        assert "本月暂无" in report.text() and "1299" not in report.text()
+        with Image.open(chart.make_mc_image(report, tmp_path/"empty-month.png")) as image:
+            assert image.height < 650
+        assert len(stub.calls) == 2
+    asyncio.run(run())
+
+
+def test_more_than_100_this_month_includes_all_games_in_trend_and_stats():
     def respond(path, params):
         if path == "user":
             return USER
@@ -116,9 +154,27 @@ def test_more_than_100_this_month_includes_all_games_and_limits_chart():
         stub = Stub(respond)
         report = await stub.client.report("陆枫", group="one", now=NOW)
         assert report.history.monthly.wins == 111
-        assert len(report.history.points) == 100
-        assert report.history.points[0][1] == 1101 and report.history.points[-1][1] == 1200
+        assert [dp for _, dp in report.history.points] == list(range(1090, 1201))
         assert len(stub.calls) == 3
+    asyncio.run(run())
+
+
+def test_partial_trend_keeps_complete_pages_only_in_time_order():
+    def respond(path, params):
+        if path == "user":
+            return USER
+        page = int(params["page"])
+        rows = [game((NOW - timedelta(hours=page)).isoformat(), dp=1300-page)]
+        if page == 3:
+            rows.append({"start_time": "invalid"})
+        return {"total": 400, "data": rows}
+
+    async def run():
+        stub = Stub(respond)
+        report = await stub.client.report("陆枫", group="one", now=NOW)
+        assert report.history.monthly is None and report.history.note
+        assert [dp for _, dp in report.history.points] == [1298, 1299]
+        assert len(stub.calls) == 4
     asyncio.run(run())
 
 

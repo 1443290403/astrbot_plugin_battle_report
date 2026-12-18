@@ -340,7 +340,7 @@ def make_mc_image(report, out_path: Path) -> Path:
     names = _wrap_card_text(report.name, title, 560)
     top = 204 + 60 * (len(names) - 1)
     points = report.history.points
-    note = report.history.note or ("本月按北京时间统计，平局计入总场次。" if points else "暂无竞技场对局记录。")
+    note = report.history.note or ("本月按北京时间统计，平局计入总场次。" if points else "本月暂无竞技场对局记录。")
     notes = _wrap_card_text(note, small, width - pad * 2)
     bottom = top + 185 + (360 if points else 0)
     height = bottom + len(notes) * 30 + 78
@@ -376,8 +376,9 @@ def make_mc_image(report, out_path: Path) -> Path:
 
         if points:
             y = top + 231
-            label(pad, y, "D.P 走势", head, _ACCENT_INK)
-            label(width-pad, y, f"最近 {len(points)} 场  ·  赛后积分", small, _MUTED_INK, "rm")
+            label(pad, y, "本月 D.P 走势", head, _ACCENT_INK)
+            count = "已获取" if report.history.monthly is None else "共"
+            label(width-pad, y, f"{count} {len(points)} 场  ·  赛后积分", small, _MUTED_INK, "rm")
             left, right, high, low = pad+90, width-pad-30, y+48, y+260
             values = [v for _, v in points]
             scale = max(5, 5 * ceil((max(values) - min(values))/15))
