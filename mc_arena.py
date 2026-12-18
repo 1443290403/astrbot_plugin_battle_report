@@ -150,7 +150,7 @@ def _retry_after(value):
 
 
 class MCClient:
-    """插件实例内共享，绑定、公开查询、本人查询及所有分页均走 _request。"""
+    """公开查询、本人查询及所有分页均走 _request，绑定与解绑只操作本地数据库。"""
 
     def __init__(self, *, transport=None, clock=time.monotonic, sleep=asyncio.sleep):
         self._transport = transport
@@ -238,9 +238,6 @@ class MCClient:
     def has_report(self, name):
         return self._cached((name, datetime.now(BEIJING).strftime("%Y-%m"))) is not None
 
-    def has_profile(self, name):
-        return self._cached((name, "user")) is not None
-
     async def _shared(self, key, fetch):
         value = self._cached(key)
         if isinstance(value, MCNotFound):
@@ -279,12 +276,6 @@ class MCClient:
         async def fetch():
             return parse_profile(await self._request("user", username=name))
         return await self._shared((name, "user"), fetch)
-
-    async def profile(self, name, *, group):
-        if self.has_profile(name) or (name, "user") in self._pending:
-            return await self._profile(name)
-        async with self._turn(group):
-            return await self._profile(name)
 
     async def report(self, name, *, group, now=None):
         now = (now or datetime.now(BEIJING)).astimezone(BEIJING)

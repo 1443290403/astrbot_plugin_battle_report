@@ -86,9 +86,6 @@ def test_month_pagination_beijing_boundary_dp_side_and_cache(tmp_path):
     async def run():
         stub = Stub(respond)
         client = stub.client
-        assert not client.has_profile("陆枫")
-        await client.profile("陆枫", group="one")
-        assert client.has_profile("陆枫")
         report = await client.report("陆枫", group="one", now=NOW)
         assert report.history.monthly.cells() == ("1", "1", "1", "33.33%")
         assert [v for _, v in report.history.points] == [1339.25, 1350, 1368.5]
@@ -151,24 +148,24 @@ def test_distinct_group_queues_are_bounded_and_interleave_without_http_overlap()
         client = stub.client
         a = [asyncio.create_task(client.report("A0", group="alpha", now=NOW))]
         await ready.wait()
-        a += [asyncio.create_task(client.profile(f"A{i}", group="alpha"))
+        a += [asyncio.create_task(client.report(f"A{i}", group="alpha", now=NOW))
               for i in range(1, mc.GROUP_CAPACITY)]
         await asyncio.sleep(0)
         with pytest.raises(mc.MCError, match="本群"):
-            await client.profile("A-extra", group="alpha")
-        b = asyncio.create_task(client.profile("B", group="beta"))
+            await client.report("A-extra", group="alpha", now=NOW)
+        b = asyncio.create_task(client.report("B", group="beta", now=NOW))
         await asyncio.sleep(0)
         await asyncio.sleep(0)
         release.set()
         await asyncio.gather(*a, b)
         assert [(path, params["username"]) for _, path, params in stub.calls[:3]] == [
             ("user", "A0"), ("user", "B"), ("history", "A0")]
-        assert len(stub.calls) == mc.GROUP_CAPACITY + 2
+        assert len(stub.calls) == 2 * (mc.GROUP_CAPACITY + 1)
         assert not client._pending and not client._groups
     asyncio.run(run())
 
 
-def test_bind_and_cross_group_lookup_coalesce_even_when_a_caller_cancels():
+def test_cross_group_lookups_coalesce_even_when_a_caller_cancels():
     async def run():
         started, release = asyncio.Event(), asyncio.Event()
 
@@ -185,12 +182,12 @@ def test_bind_and_cross_group_lookup_coalesce_even_when_a_caller_cancels():
         task = asyncio.create_task(client.report("Ice +&枫", group="A"))
         await started.wait()
         other = asyncio.create_task(client.report("Ice +&枫", group="B"))
-        binding = asyncio.create_task(client.profile("Ice +&枫", group="C"))
+        third = asyncio.create_task(client.report("Ice +&枫", group="C"))
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         release.set()
-        assert (await other).profile == await binding
+        assert await other == await third
         assert len(stub.calls) == 2
         await client.close()
         with pytest.raises(mc.MCError):
@@ -210,11 +207,11 @@ def test_remote_denial_freezes_all_groups_no_retry_or_redirect(status, headers, 
             await client.report("a", group="one")
         stub.now += seconds - 1
         with pytest.raises(mc.MCError, match="休息"):
-            await client.profile("b", group="two")
+            await client.report("b", group="two")
         assert len(stub.calls) == 1
         stub.now += 2
         with pytest.raises(mc.MCError):
-            await client.profile("b", group="two")
+            await client.report("b", group="two")
         assert len(stub.calls) == 2
     asyncio.run(run())
 

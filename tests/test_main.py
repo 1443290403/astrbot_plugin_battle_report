@@ -4557,32 +4557,53 @@ def test_mc_commands_registered_case_insensitively_and_restricted_to_main_groups
     obj.db.unbind_mc_id.assert_not_awaited()
 
 
-def test_mc_binding_self_only_checks_id_and_unbinds_without_network(plugin_module, tmp_path):
+def test_mc_binding_and_unbinding_are_local_and_deduplicated(plugin_module, tmp_path):
     obj = plugin(plugin_module, tmp_path)
     obj.db.get_group_chat_type_setting.return_value = '主群'
-    obj.db.get_mc_ids = AsyncMock(return_value=[])
-    obj.db.bind_mc_id = AsyncMock(return_value=True)
+    obj.db.get_mc_ids = AsyncMock()
+    obj.db.bind_mc_id = AsyncMock(side_effect=[True, False])
     obj.db.unbind_mc_id = AsyncMock(return_value=True)
-    obj._mc = SimpleNamespace(profile=AsyncMock(), has_profile=lambda name: False)
+    obj._mc = Mock(spec_set=[])
     ev = event('/绑定mc "MiXeD  Name"')
 
-    async def check_binding():
-        replies = obj.bind_mc(ev)
-        assert '正在核对' in await anext(replies)
-        obj._mc.profile.assert_not_awaited()
-        assert '成功' in (await collect(replies))[0]
-
-    asyncio.run(check_binding())
+    replies = asyncio.run(collect(obj.bind_mc(ev)))
+    assert len(replies) == 1 and '绑定成功' in replies[0]
     obj.db.bind_mc_id.assert_awaited_once_with('KC', '10001', 'MiXeD  Name')
-    obj.db.get_mc_ids.return_value = ['MiXeD  Name']
     assert '已绑定' in asyncio.run(collect(obj.bind_mc(ev)))[0]
     assert '已解绑' in asyncio.run(collect(obj.unbind_mc(event('/解绑Mc "MiXeD  Name"'))))[0]
     obj.db.unbind_mc_id.assert_awaited_once_with('KC', '10001', 'MiXeD  Name')
-    obj._mc.profile.assert_awaited_once_with('MiXeD  Name', group=('aiocqhttp', '', '100'))
-    obj._mc.profile.side_effect = plugin_module.MCError('没查到这个 MC ID')
-    assert '没查到' in asyncio.run(collect(obj.bind_mc(event('绑定MC 错名'))))[-1]
-    assert '请用' in asyncio.run(collect(obj.bind_mc(event('/绑定MC'))))[0]
-    assert obj.db.bind_mc_id.await_count == 1
+    for invalid in ('/绑定MC', '/绑定MC ' + 'a' * 65):
+        assert '请用' in asyncio.run(collect(obj.bind_mc(event(invalid))))[0]
+    assert obj.db.bind_mc_id.await_count == 2
+    obj.db.get_mc_ids.assert_not_awaited()
+    assert not obj._mc.mock_calls
+
+
+@pytest.mark.parametrize('unavailable', ['full', 'cooldown'])
+def test_mc_binding_ignores_query_queue_and_cooldown(plugin_module, tmp_path, unavailable):
+    from mc_arena import GROUP_CAPACITY
+
+    obj = plugin(plugin_module, tmp_path)
+    obj.db.get_group_chat_type_setting.return_value = '主群'
+    obj.db.bind_mc_id = AsyncMock(return_value=True)
+    obj._mc = plugin_module.MCClient(clock=lambda: 0)
+    obj._mc._request = AsyncMock(side_effect=AssertionError('unexpected MC request'))
+    group = ('aiocqhttp', '', '100')
+    if unavailable == 'full':
+        obj._mc._groups[group] = asyncio.Lock(), GROUP_CAPACITY
+    else:
+        obj._mc._blocked = 900
+
+    async def run():
+        with pytest.raises(plugin_module.MCError, match='队列已满|休息'):
+            await obj._mc.report('陆枫', group=group)
+        replies = await collect(obj.bind_mc(event('/绑定mc 陆枫')))
+        assert len(replies) == 1 and '绑定成功' in replies[0]
+        obj.db.bind_mc_id.assert_awaited_once_with('KC', '10001', '陆枫')
+        obj._mc._request.assert_not_awaited()
+        await obj._mc.close()
+
+    asyncio.run(run())
 
 
 def test_mc_public_lookup_and_multiple_own_ids_with_text_fallback(plugin_module, tmp_path, monkeypatch):

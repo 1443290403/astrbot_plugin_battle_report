@@ -485,7 +485,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.42.1")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.42.2")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -2244,7 +2244,7 @@ class BattleReportPlugin(Star):
 
     @filter.command("绑定MC", alias=_letter_aliases("绑定", "MC"))
     async def bind_mc(self, event: AstrMessageEvent):
-        """绑定本人的 MC ID，仅主群可用。"""
+        """将 MC ID 加入本人的查询列表，仅主群可用。"""
         async for result in self._mc_command(event, "绑定MC"):
             yield result
 
@@ -2280,8 +2280,6 @@ class BattleReportPlugin(Star):
                 yield event.plain_result(err)
                 return
             platform = getattr(event, "get_platform_name", lambda: "aiocqhttp")()
-            connection = getattr(event, "get_platform_id", lambda: "")()
-            group = (platform, connection, str(event.get_group_id()))
             payload = _strip_command(event.get_message_str(), (command, "/" + command))
             if command == "MC" and not payload:
                 yield event.plain_result("用 /MC 名字 查询指定账号，用 /我的MC 查看自己绑定的账号喵。")
@@ -2324,18 +2322,15 @@ class BattleReportPlugin(Star):
                     yield event.plain_result(message)
                     return
                 if command == "绑定MC":
-                    if name in await self.db.get_mc_ids(home, owner):
-                        yield event.plain_result(f"你已绑定 MC「{name}」，用 /我的MC 查询喵。")
-                        return
-                    if not self._mc.has_profile(name):
-                        yield event.plain_result("正在核对 MC ID，完成后会回复绑定结果喵。")
-                    await self._mc.profile(name, group=group)
+                    # 绑定只保存查询列表，由数据库主键处理重复提交。
                     added = await self.db.bind_mc_id(home, owner, name)
                     label = "绑定成功" if added else "已绑定"
                     yield event.plain_result(f"MC「{name}」{label}，用 /我的MC 查询喵。")
                     return
                 names = [name]
 
+            connection = getattr(event, "get_platform_id", lambda: "")()
+            group = (platform, connection, str(event.get_group_id()))
             if any(not self._mc.has_report(name) for name in names):
                 yield event.plain_result("正在查询 MC 竞技场，已按群排队，请稍候喵。")
             for name in names:
