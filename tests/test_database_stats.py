@@ -1975,3 +1975,47 @@ def test_mc_mysql_incremental_sync_both_players_and_reload():
         await bot.close()
 
     _with_db(run)
+
+
+def test_webui_mc_battles_deduplicates_and_filters_before_paging():
+    from datetime import datetime, timedelta
+
+    async def run(db):
+        # 模拟 v25 升级和 DDL 重放。
+        await db._execute("ALTER TABLE mc_battles DROP INDEX idx_mc_time")
+        for _ in range(2):
+            await db._execute("UPDATE schema_version SET version=25")
+            await db._init_schema()
+        start = datetime(2026, 11, 30, 16)
+        end = datetime(2026, 12, 31, 16)
+        assert (await db.get_webui_mc_battles("", None, None, 0, 30))["total"] == 0
+        for key, stamp, a, b in (
+            ("1", start-timedelta(microseconds=1), "Ice", "Y"),
+            ("2", start, "X", "Ice"),
+            ("3", start, "Ice", "Y"),
+            ("4", end-timedelta(microseconds=1), "Ice", "%_对手"),
+            ("5", end, "X", "Ice"),
+            ("6", start, "ice", "Y"),
+            ("7", start, "Ice", "无关联"),
+        ):
+            await db._execute(
+                """INSERT INTO mc_battles (battle_key,usernamea,usernameb,start_time,end_time,
+                winner,pta,ptb,userscorea,userscoreb) VALUES (%s,%s,%s,%s,%s,NULL,1280,1301,0,NULL)""",
+                (key, a, b, stamp, stamp+timedelta(minutes=10)))
+            if key != "7":
+                month = (stamp+timedelta(hours=8)).date().replace(day=1)
+                for player in (a, b):
+                    await db._execute("INSERT INTO mc_player_battles VALUES (%s,%s,%s)", (player,month,key))
+        result = await db.get_webui_mc_battles("Ice", start, end, 0, 2)
+        assert result["total"] == 3
+        assert [r["usernamea"] for r in result["records"]] == ["X", "Ice"]
+        last = await db.get_webui_mc_battles("Ice", start, end, 2, 2)
+        assert len(last["records"]) == 1
+        row = last["records"][0]
+        assert (row["usernameb"], row["userscorea"], row["userscoreb"]) == ("%_对手", 0, None)
+        assert "battle_key" not in row and "username" not in row
+        assert (await db.get_webui_mc_battles("%_", None, None, 0, 30))["records"] == [row]
+        assert (await db.get_webui_mc_battles("", None, None, 0, 30))["total"] == 6
+        assert (await db.get_webui_mc_battles("", start, end, 0, 1, newest=True))["records"] == [row]
+        assert (await db.get_webui_mc_battles("", start, end, 30, 30))["records"] == []
+    _with_db(run)

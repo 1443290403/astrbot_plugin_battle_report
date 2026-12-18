@@ -35,7 +35,7 @@ except ImportError:  # 单元测试以顶层模块方式导入 database
     )
     from friendly_audit import friendly_date_projection, friendly_side
 
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 26
 
 _DB_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
@@ -575,6 +575,7 @@ class Database:
                         start_time DATETIME(6) NOT NULL, end_time DATETIME(6) NOT NULL,
                         winner VARCHAR(100) NULL, pta DOUBLE NOT NULL, ptb DOUBLE NOT NULL,
                         userscorea INT NULL, userscoreb INT NULL,
+                        INDEX idx_mc_time (start_time, end_time),
                         UNIQUE KEY uk_mc_battle (usernamea, usernameb, end_time)
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"""
                 )
@@ -586,6 +587,13 @@ class Database:
                         FOREIGN KEY (battle_key) REFERENCES mc_battles(battle_key)
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"""
                 )
+                if current < 26:
+                    await cur.execute(
+                        "SELECT COUNT(*) FROM information_schema.STATISTICS "
+                        "WHERE table_schema=DATABASE() AND table_name='mc_battles' AND index_name='idx_mc_time'"
+                    )
+                    if (await cur.fetchone())[0] == 0:
+                        await cur.execute("ALTER TABLE mc_battles ADD INDEX idx_mc_time (start_time, end_time)")
                 if current < SCHEMA_VERSION:
                     await cur.execute("INSERT INTO schema_version (version) VALUES (%s)", (SCHEMA_VERSION,))
 
@@ -1194,6 +1202,29 @@ class Database:
             (home_team, owner_id),
         )
         return [row["mc_id"] for row in rows]
+
+    async def get_webui_mc_battles(self, keyword, start, end, offset, limit, *, newest=False):
+        """按对局分页。双方共享同一行，仅展示仍有同步关联的对局。"""
+        conditions = ["EXISTS (SELECT 1 FROM mc_player_battles p WHERE p.battle_key=b.battle_key)"]
+        params = []
+        if start is not None:
+            conditions.append("b.start_time >= %s AND b.start_time < %s")
+            params.extend((start, end))
+        if keyword:
+            conditions.append("(LOCATE(%s, b.usernamea)>0 OR LOCATE(%s, b.usernameb)>0)")
+            params.extend((keyword, keyword))
+        source = " FROM mc_battles b WHERE " + " AND ".join(conditions)
+        total = (await self._query("SELECT COUNT(*) AS n" + source, tuple(params)))[0]["n"]
+        if offset >= total:
+            return dict(total=total, records=[])
+        order = "DESC" if newest else "ASC"
+        rows = await self._query(
+            "SELECT b.start_time,b.end_time,b.usernamea,b.usernameb,b.userscorea,b.userscoreb,"
+            "b.winner,b.pta,b.ptb" + source +
+            f" ORDER BY b.start_time {order},b.end_time {order},b.battle_key {order} LIMIT %s OFFSET %s",
+            (*params, limit, offset),
+        )
+        return dict(total=total, records=rows)
 
     async def get_mc_profile(self, name):
         rows = await self._query("SELECT * FROM mc_profiles WHERE username=%s", (name,))

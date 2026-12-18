@@ -454,6 +454,7 @@ class ComparisonWebUI:
                      ('accounts',self.accounts,['GET']),('accounts',self.account_sync,['POST']),
                      ('accounts/<account_id>',self.account_update,['POST']),
                      ('management/superpre', self.superpre_status, ['GET']),
+                     ('management/mc-battles', self.management_mc_battles, ['GET']),
                      ('management/teams',self.management_teams,['GET']),('management/teams',self.management_team_save,['POST']),
                      ('management/members',self.management_members,['GET']),('management/members',self.management_member_save,['POST']),
                      ('management/official-sync', self.management_official_sync, ['POST']),
@@ -797,6 +798,11 @@ class ComparisonWebUI:
             return self.plugin._superpre.download_status()
 
         response = await self.respond(handle)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    async def management_mc_battles(self):
+        response = await self.respond(self.management.mc_battles)
         response.headers['Cache-Control'] = 'no-store'
         return response
 

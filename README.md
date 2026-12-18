@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.43.1-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.44.0-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -238,6 +238,14 @@
 | 首次同步、计数回退或新旧记录无法衔接 | 按需翻页至月初，每页 100 场，每次最多 10 页 |
 
 MC 历史接口没有单独的对局 ID。系统用双方账号和结束时间识别同一场，保留原始 A、B 顺序。双方都查询时只存一条对局记录，各自按实际所在方计算战绩。遇到缺页、重复或超出上限时会提示，保留上次完整同步的数据，不用残缺对局绘图。上游若更正历史但累计场次和胜负平都未改变，基本信息无法反映这类修订。
+
+**在 WebUI 查看 MC 对局**
+
+使用 AstrBot 管理员账号登录，在「战报核对」页面或独立入口 `/battle-report/` 打开「MC 对局」。战队管理员密码和 QQ 登录码均无法访问该页或接口。
+
+- 查看已同步的对局时间、双方 MC ID、比分、胜负、赛后 D.P 和对局时长。缺失的比分显示为「—」。双方都查过同一场时只显示一次。
+- 可输入任一方 MC ID 的部分文字搜索，区分大小写。月份留空显示全部，选择月份后按北京时间的对局开始时间筛选。每页 30 场，默认从早到晚，可改为从晚到早。
+- 查看、搜索和翻页均只读本地 MySQL。需要更新对局时，可在主群使用 `/MC 名字` 或 `/我的MC`。
 
 升级到 v1.43.0 后会自动建表，保留原有绑定。旧版 `mc_history` 文件没有双方账号和结束时间，升级后不再读写或自动删除。每个账号首次查询时重新同步本月对局，后续月份保留已入库的历史。
 
@@ -554,11 +562,11 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.43.1 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.43.1.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.44.0 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.44.0.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
-3. 填写 MySQL 配置及自己的 `super_admin` QQ，插件会自动迁移到数据库 v25
+3. 填写 MySQL 配置及自己的 `super_admin` QQ，插件会自动迁移到数据库 v26
 4. 超管用 `/设置战队管理员 a队 123456789` 指定战队管理员（也可私聊发授权命令）
 5. 超管或该战队管理员在目标群用 `/绑定战队 a队` 绑定战队
 6. 超管或该战队管理员按用途执行 `/群聊属性 友谊群`、`/群聊属性 战报群` 或 `/群聊属性 主群`
@@ -602,6 +610,12 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.44.0
+
+- WebUI 新增「MC 对局」，仅 AstrBot 管理员可查看。支持按任一方 MC ID 和月份查询、排序及翻页。
+- 数据库 v26 为 MC 对局增加时间索引，保留原有记录和绑定。
+- 修复深色模式下导航标签文字对比度不足的问题。
 
 ### v1.43.1
 

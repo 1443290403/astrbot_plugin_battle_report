@@ -1,5 +1,6 @@
 """管理API必须使用核心后台身份；不通过QQ发送或访问生产数据库。"""
 import asyncio
+from datetime import datetime
 from unittest.mock import AsyncMock
 import pytest
 from test_team_webui import site,team_login,httpx
@@ -11,6 +12,7 @@ MASTER={'Authorization':'Bearer test-master'}
 
 
 def prepare(site):
+    site.db.get_webui_mc_battles=AsyncMock(return_value=dict(total=0,records=[]))
     site.db.get_webui_teams=AsyncMock(return_value=dict(total=1,records=[dict(team='a队',admins=['20000001'],groups=[],member_count=1,player_count=1)]))
     site.db.get_webui_members=AsyncMock(return_value=dict(total=1,records=[dict(id='1',name='云 玩家',qq_id='20000001',players=['示例 ID'])]))
     site.db.get_webui_players=AsyncMock(return_value=dict(total=1,records=[dict(player_name='示例 ID',user_id='1',user_name='云 玩家',qq_id='20000001')]))
@@ -19,7 +21,7 @@ def prepare(site):
     site.db.set_webui_player_owner=AsyncMock()
 
 
-@pytest.mark.parametrize('method,suffix',[('GET','teams'),('POST','teams'),('GET','members'),('POST','members'),('GET','players'),('POST','players')])
+@pytest.mark.parametrize('method,suffix',[('GET','mc-battles'),('GET','teams'),('POST','teams'),('GET','members'),('POST','members'),('GET','players'),('POST','players')])
 def test_management_is_core_admin_only_even_for_same_team_and_invalid_payload(site,method,suffix):
     prepare(site)
     async def run():
@@ -28,7 +30,7 @@ def test_management_is_core_admin_only_even_for_same_team_and_invalid_payload(si
             token=await team_login(site,client)
             response=await client.request(method,TEAM+suffix,headers={'Authorization':'Bearer '+token},params={'team':'a队'},json={'role':'master','qq':'20000001'} if method=='POST' else None)
             assert response.status_code==403,response.text
-            for name in ['get_webui_teams','get_webui_members','get_webui_players','set_team_admins','save_webui_member','set_webui_player_owner']:
+            for name in ['get_webui_mc_battles','get_webui_teams','get_webui_members','get_webui_players','set_team_admins','save_webui_member','set_webui_player_owner']:
                 getattr(site.db,name).assert_not_awaited()
         await site.close()
     asyncio.run(run())
@@ -55,6 +57,41 @@ def test_core_management_reads_writes_and_automatic_password_accounts(site):
             payload.update(action='unbind',expected_owner='1')
             assert (await client.post(BASE+'players',headers=MASTER,json=payload)).status_code==200
             assert site.db.set_webui_player_owner.await_args.args==('A队','示例 ID',None)
+        await site.close()
+    asyncio.run(run())
+
+
+def test_mc_battles_master_paging_beijing_month_and_permissions(site):
+    prepare(site)
+    site.db.get_webui_mc_battles.return_value = dict(total=33, records=[dict(
+        start_time=datetime(2026, 11, 30, 16), end_time=datetime(2026, 11, 30, 16, 9, 5),
+        usernamea="Ice  Player", usernameb="B", userscorea=0, userscoreb=2, winner="B",
+        pta=1012.5, ptb=1368.25)])
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=site.app), base_url='https://test') as client:
+            params = dict(keyword=" Ice  Player ", month="2026-12", offset=30, limit=30, order="desc")
+            result = await client.get(BASE+'mc-battles', headers=MASTER, params=params)
+            assert result.status_code == 200 and result.headers['cache-control'] == 'no-store'
+            data = result.json()
+            assert (data["total"], data["offset"], data["limit"]) == (33, 30, 30)
+            row = data["records"][0]
+            assert row["start_time"] == "2026-12-01T00:00:00+08:00"
+            assert row["end_time"] == "2026-12-01T00:09:05+08:00"
+            assert row["userscorea"] == 0 and row["ptb"] == 1368.25
+            site.db.get_webui_mc_battles.assert_awaited_once_with(
+                "Ice  Player", datetime(2026, 11, 30, 16), datetime(2026, 12, 31, 16), 30, 30, newest=True)
+            site.db.get_webui_mc_battles.reset_mock()
+            for invalid in ({"month":"2026-13"}, {"month":"2026-1"}, {"order":"x"},
+                            {"limit":"101"}, {"offset":"-1"}, {"keyword":"x"*65}):
+                assert (await client.get(BASE+'mc-battles', headers=MASTER, params=invalid)).status_code == 400
+            assert (await client.post(BASE+'mc-battles', headers=MASTER)).status_code != 200
+            token = await team_login(site,client)
+            forbidden = await client.get(TEAM+'mc-battles', params={"role":"master","month":"bad"},
+                                         headers={"Authorization":"Bearer "+token})
+            assert forbidden.status_code == 403
+            site.ui.plugin.db_ready = False
+            assert (await client.get(BASE+'mc-battles', headers=MASTER)).status_code == 400
+            site.db.get_webui_mc_battles.assert_not_awaited()
         await site.close()
     asyncio.run(run())
 

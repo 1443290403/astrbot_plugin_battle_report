@@ -1,6 +1,6 @@
 # 战队对战战报插件 —— 需求文档（REQUIREMENTS.md）
 
-> 对应版本：`1.43.1`｜数据库 `SCHEMA_VERSION = 25`｜主群 MC 竞技场
+> 对应版本：`1.44.0`｜数据库 `SCHEMA_VERSION = 26`｜MC 对局列表
 > 代码基准：本目录（`battle-report/`）当前工作区
 
 ---
@@ -160,7 +160,7 @@ main.py                    命令入口 / 权限 / 平台消息收发 / 编排
 | **settlements** | `id`, `home_team`, `month`, `player_name`, `rank_no`, `total_points`, `bonus`, `created_at` | 月度结算结果（见 §5-M14）。`month` 为 `'YYYY-MM'`；`player_name` 是**解析后的展示名**（M-03 口径，与 `get_player_ranking` 的 `player` 同源）；`UNIQUE(home_team, month, player_name)` 让重结算可以直接覆盖 |
 | **cloud_battle_reports** | `cloud_id` BIGINT UNSIGNED 主键、`team_a/team_b`、`match_time/publish_date`、`winner_site/loser_site`、`publisher`、`query_team`、`source_url`、`body`、`parsed_json`、`content_hash`、`created_at/last_seen_at` | 网站 ID 全局唯一；独立归档云端原文及解析快照，重复 ID 更新，不进入本地 matches/duels 或统计 |
 | **mc_profiles** | `username` 主键 | 最近成功同步的 D.P、排名、累计场次、胜负平、胜率、同步月份、月场次、历史总数、待复查标志、版本和更新时间 |
-| **mc_battles** | `battle_key` 主键，`(usernamea,usernameb,end_time)` 唯一键 | 双方原始账号、UTC 开始及结束时间（微秒）、胜者、双方比分和赛后 D.P |
+| **mc_battles** | `battle_key` 主键，`(usernamea,usernameb,end_time)` 唯一键 | 双方原始账号、UTC 开始及结束时间（微秒）、胜者、双方比分和赛后 D.P，时间索引 `idx_mc_time(start_time,end_time)` |
 | **mc_player_battles** | `(username,month_start,battle_key)` 主键 | 个人已同步月度范围，外键关联公开对局。按北京时间对局开始月份归档 |
 | **mc_bindings** | `(home_team, owner_id, mc_id)` 主键 | 本队个人 MC 查询列表，按创建时间及原始名字排序。名字和用户标识使用二进制排序规则 |
 | **schema_version** | `version` | 迁移游标，单行 |
@@ -193,6 +193,7 @@ main.py                    命令入口 / 权限 / 平台消息收发 / 编排
 | v23 | 幂等创建 official_group_accounts，保存官机群与 QQ 群的映射 |
 | v24 | 幂等创建 mc_bindings，保留战报角色、历史对局及已有绑定。无需回填 |
 | v25 | 幂等创建 mc_profiles、mc_battles、mc_player_battles，不改动 mc_bindings 或战报。旧 JSON 无完整主键，保留文件但不再读写，首次查询按账号同步本月 |
+| v26 | 为 mc_battles 增加 idx_mc_time，先验证索引是否已存在，可重放，不更改对局、同步进度或绑定 |
 
 > ⚠️ **写迁移的坑**（已在 v14 踩过）：MySQL 不允许 `UPDATE duels` 的子查询里直接 `SELECT FROM duels`（错误 1093）。必须把子查询包成派生表 `(…) r1` 强制物化，否则 `initialize()` 抛异常 → 全插件报"数据库未连接"。
 >
@@ -624,6 +625,12 @@ v1.31.1：设置管理员成功后同步密码账号；DB就绪后用`get_team_a
 - 所有外部请求结束后再获取账号级写锁并检查资料版本。资料、变更对局和本人月度关联由同一事务写入并回读当月记录，提交成功后按时间正序计算胜负平与 D.P 趋势。重放不重复计数，同一场被双方查询时各自读取 A 或 B 方赛后积分。更正范围只调整本人当月关联，不清除对手和过往月份的记录。解绑只改 `mc_bindings`。
 - 仅战绩查询按平台、连接、群标识独立排队，单群最多 8 个任务，含 1 个执行中和 7 个等待。每个插件实例同时最多发出 1 个 MC HTTP 请求。所有群、账号和分页共用历史请求锁，前一次 `history` 完成至下一次 `history` 发起至少间隔 3 秒。`user` 没有固定间隔，也不重置历史请求的计时。等待历史间隔时不占用 HTTP 请求锁，实际发送前再次检查全局暂停状态。相同账号共享在途请求、资料和按月区分的查询结果。成功和未找到均缓存 300 秒，不缓存同步失败的结果。只读固定官方端点，禁止自动重试和跟随重定向。403、429 及带 Retry-After 的 503 全局暂停至少 900 秒，按更长的服务端要求等待。超时等异常暂停 60 秒。成品缓存和节流状态仅在本插件实例有效，基础信息和对局在 MySQL 中持久保存。开发及回归只用本地模拟响应验证并发行为，禁止对官网压测。
 
+**WebUI 的 MC 对局（F-57）**
+
+- 「MC 对局」默认隐藏，仅在服务端返回 `role=master` 时显示。页面复用 AstrBot Pages 和独立站的身份验证。切换页面或退出时清空列表并丢弃迟到响应，退出时同时清空筛选。独立站的战队密码或 QQ 码登录即使伪造角色也无法访问。
+- `GET comparison/management/mc-battles` 先执行 `require_master`，再检查数据库和查询参数，响应设置 `Cache-Control: no-store`。读取已入库且至少有一条个人关联的唯一对局，跳过已移除所有关联的更正记录。只返回比赛字段，不暴露关联账号、QQ 或内部键，不请求 MC 服务。
+- `keyword` 按双方 MC ID 区分大小写进行字面子串匹配，`month` 可选，按北京时间开始月份换算为 UTC 左闭右开区间。先筛选再计数与分页，`offset` 从 0 开始，`limit` 默认 30，最大 100。按开始时间、结束时间、唯一键稳定排序，`order` 可选 asc（默认）或 desc。双方赛后 D.P、比分和胜方分别读取，缺失比分和 0 分区分显示。
+
 
 - 群名维持友谊群、战报群、主群；未设置时默认友谊群，不新增别名、不改写旧行。
 - v1.17.2：面向用户的固定示例统一使用虚构队名 a队/b队、云玩家/萌新/遗老与复读机/鸽子/柠檬；空格 ID 用“示例 玩家”。覆盖流程帮助、命令索引、排表错误、格式与参数错误提示、README 和帮助预览；不替换用户输入、数据库中的真实名称或生成战报的实际名单。
@@ -944,6 +951,7 @@ year = now.year - 1 if month > now.month else now.year
 | **F-41** | QQ群命令与默认对话隔离 | OfficialQueueFilter / official_queue_cmd / command_guard | 群内斜杠命令及已注册裸命令不回落默认LLM；保留插件分发、原参数及普通聊天，不依赖chat前缀 | M-10 | 不写数据库/队列 |
 | **F-55** | 指令大小写兼容 | `_letter_aliases` / `_strip_command` / `platform_policy.match_command` / `_auto_record_action` / `official_queue.parse_command` | 普通命令和自定义入口接受大小写混输，每条消息按对应标准指令分发一次 | M-03、M-10、F-42 | 沿用原指令的数据操作 |
 | **F-56** | `/绑定MC`、`/解绑MC`、`/我的MC`、`/MC` | `_mc_command`、`mc_arena.MCClient`、`chart.make_mc_image` | 主群内本地管理个人列表，查询累计及本月战绩、本月 D.P 走势，查询按群排队、按实例限制历史请求频率 | M-02、M-03、M-10、M-11 | mc_bindings、mc_profiles、mc_battles、mc_player_battles |
+| **F-57** | WebUI「MC 对局」 | `WebManagement.mc_battles`、`Database.get_webui_mc_battles`、`loadMC` | AstrBot 管理员只读查询 MC 对局，按双方账号或月份筛选、按时间排序、分页 | M-08、M-09、M-11 | mc_battles、mc_player_battles |
 | **F-42** | 平台默认权限／平台指令配置 | platform_policy / PlatformCommandPermissionFilter / official_queue_cmd | QQ官方、SnowLuma/OneBot及其他平台默认配置直接展示并可编辑，连接专属规则首个精确匹配优先；前置静默过滤、动态轮次和AI工具共用权限，其他插件保留 | M-10、M-11 | 插件配置，无SQL或队列迁移 |
 | **F-43** | `/呼叫全体` / 呼叫全体按钮 | OneBotCallAll / _call_all_onebot / WaitingQueues.execute / F-52 | 默认由SnowLuma发送原生@全体友谊邀请，官方文字命令默认静默；按钮改为回调无@，详见F-52；同群30分钟持久化冷却，成功回执后存档，失败／超时／取消不占冷却且不补发；手动开放官方时保留原面板与隐藏按钮规则 | M-01、M-10 | 独立onebot_call_all.json版本1；原官方JSONv2可选call_all_until，无SQL迁移 |
 | **F-44** | AstrBot 后台战报核对 WebUI | ComparisonWebUI / ComparisonJobs / report_site / report_comparison | 固定站点完整分页，请求至少间隔 5 秒。按战队和月份核对，支持原文、进度、取消、历史与 JSON。比赛日期和发布日期分别校验，完整抓取后发布结果 | M-01、M-02、M-04、M-09、M-10 | report_comparisons 任务 JSON，完整抓取后调用 F-45 |
@@ -1168,6 +1176,7 @@ year = now.year - 1 if month > now.month else now.year
 |---|---|---|
 | **新增含字母的命令或别名** | 核对 AstrBot 注册、插件过滤器、平台目录、参数提取及帮助示例 | 覆盖大小写混输、唤醒前缀已被剥离、权限拒绝、相似词和参数原文 |
 | **MC 查询与绑定** | 同步身份解析、群限制、平台勾选、ID 输入格式及主群帮助。绑定只写本地，查询处理 API 数据、缓存、限频及图文 | 验证队列满或接口冷却时仍能绑定。模拟每群 8 个名额、基础信息请求无固定延时、跨群和跨页历史请求间隔 3 秒、同名去重、月统计与走势范围一致、分页边界、增量入库、双方去重、事务回滚和跨重启回读，禁止对真实 MC 服务做并发测试 |
+| **MC 对局列表** | 同步管理接口、页面、会话清理与权限文档。不得触发外部请求 | 检查匿名和战队身份拒绝、双方去重、无关联对局、UTC 月界、同时间排序、分页、缺失比分、手机布局 |
 | **改跨平台身份** | ① 两张关联表、唯一键与确认事务/原 QQ 撤销 ② _identity_qq 的 AppID 隔离和无身份拒绝 ③ _is_super_admin 异步调用全链、team_admin 与 own-ID/改名/我的战绩 ④ 等车资料优先已验证身份 ⑤ 确认/撤销的平台限制、哈希/过期/重放、同名与首次设置回归、帮助及文档 | 不能用公开角色名或旧 JSON 别名授权，不能覆盖 users.qq_id；原 QQ 权限实时判断，不能丢掉或扩大原授权 |
 | **改官机 OpenID 同步** | ① 核心 WebUI 管理员鉴权及选中战队 ② 增强插件公开 API 的 AppID 作用域、SnowLuma 群号和 QQ 核验 ③ 绑定事务、同 QQ 多角色的冲突校验和重复同步 ④ 已配对群设置读取与群禁用检查 ⑤ WebUI 回执、两处列表和安装文档 | 保留原身份关联、原角色和 QQ 归属，候选映射须先确认，呼叫全体沿用显式群映射 |
 | **改平台指令权限** | ① platform_policy 指令目录/别名/动作映射、可编辑协议默认及连接覆盖优先级 ② 构造期前置过滤与运行期防御过滤、队列及AI工具同权限 ③ schema 模板/选项与 README/本表/使用指南 ④ 多实例、参数异常、默认行为及真实框架分发验证 | 不绕过原角色/群权限，不改第三方处理器，不把连接ID当QQ号；新增指令同步目录 |
@@ -1264,10 +1273,10 @@ year = now.year - 1 if month > now.month else now.year
 | **M-05 判罚 ruled** | F-04、F-08、F-05（胜负判定间接）、F-03/F-02（还原） |
 | **M-06 替补 sub** | F-04、F-08、F-02（KOF 容量）、F-05（不直接） |
 | **M-07 胜负判定** | F-04、F-05（队伍榜）、F-06（战队总战绩）、F-08（胜负过滤） |
-| **M-08 时间范围** | F-05、F-06、F-07、F-08、F-09 |
-| **M-09 输出渲染** | F-05、F-07、F-08、F-23 |
+| **M-08 时间范围** | F-05、F-06、F-07、F-08、F-09、F-57 |
+| **M-09 输出渲染** | F-05、F-07、F-08、F-23、F-57 |
 | **M-10 平台消息** | F-01、F-02、F-03、F-04、F-08、F-22、F-23、F-56 |
-| **M-11 群属性/提交** | F-04、F-16、F-19、F-26、F-30~F-32、F-56 |
+| **M-11 群属性/提交** | F-04、F-16、F-19、F-26、F-30~F-32、F-56、F-57 |
 | **M-12 去重指纹** | F-04、F-24（删除后才能重提同一份） |
 | **M-13 踢馆** | F-04（分流入库）、F-05（踢馆积分/总积分列、队伍榜的踢馆加点、战队战绩表的守馆首轮/守馆/踢馆指标）、F-06、F-08（导出不过滤 kind）、F-09、F-27；以及**所有友谊聚合的反向约束** —— 改 M-04 / M-07 时也要回头确认踢馆侧是否同源（§7.3 第 12~16 条）。**改 M-14 的 10 分封顶时要回头确认三个指标仍取原始分量**（§7.3 第 19 条） |
 | **M-14 月度结算（10 分封顶）** | F-28（`/结算` 的**写路径**：管理/群主结算发奖金 + **@ 获奖成员的结算公告**；**读路径**：其他人只读查询已结算结果）、**F-29（`/重置结算`：把该月打回未结算，与 F-28 共用 `settle_month_range` 的月份口径）**、F-05（个人榜的奖金列，仅已结算月份）、F-12 `/绑定ID`（**间接**：公告能不能真 @ 到人取决于有没有绑 QQ，见 §10.4-27）；依赖 M-03（玩家名必须与榜单同源，否则奖金对不上人、公告 @ 错人）与 M-13 展示口径的排序 key（名次共用 `ranks_for`）。**反向约束**：改排行排序 key / `ranks_for` 时要同步 `tests/test_settlement.py`；改 `settlements` 表结构或 `month` 的 `YYYY-MM` 形态时，**两条 `get_settlement*` 都要看**（一个是查表贴列、一个是明细回执，见 §5-M14 接口表）；改 `users.name` / `qq_id` 的写入路径时要回头看结算公告的 @ 是否还能取到 QQ（§7.3 第 21 条） |
@@ -1508,6 +1517,7 @@ WHERE d.score_a = 0 AND d.score_b = 0 AND m.winner <> ''
 | `test_main.py`、`test_platform_policy.py`、`test_official_queue.py` | 注册后的指令及别名和权限目录一致，ID 各种写法、自动记分开关、等车动作与车次编号、混合大小写参数保真及相似指令拒绝 |
 | `test_main.py` MC 指令升级 | 旧名单及顺序修复、保留手动设置、专属规则优先、全屏蔽、拒绝时不访问数据库或网络、本地绑定与重复提交、队列满或冷却期间绑定、无参数用法与调试日志脱敏 |
 | `test_mc_arena.py`、`test_main.py`、`test_database_stats.py` | MC 使用 MockTransport 和模拟时钟验证双方赛后积分、本月走势的月初边界、无对局、超过 100 场、部分页失败、横轴近似等距、最多五个、首尾必显和标签对齐、基本信息探测、增量翻页、重启回读、复合主键、真实 MySQL 双方去重及失败回滚、各群独立排队、历史间隔内可查资料、全局暂停和失败处理。另测群权限、官机身份、自助绑定、迁移重放及图片与文字输出 |
+| `test_web_management.py`、`test_database_stats.py` | MC 对局管理接口验证管理员身份、查询参数、北京时间月界、双方去重、过滤后分页、索引迁移重放 |
 | `test_main.py` 战报提交回执 | 自动与显式提交、前置检查、引用读取、重复 ID、写库失败、原文空格、混合批次顺序与 SnowLuma 合并转发 |
 | `test_database_stats.py`、`test_main.py` 与 `test_team_webui.py` | 本地删除事务、群内本人按 ID 删除和撤销、他人和跨群限制、管理员授权与撤权、并发重复删除、对局清理、原文逐字返回与旧记录缺原文 |
 | `test_superpre.py`、`test_main.py` 与 `test_web_management.py` | 官方链接、流式字节进度、备用源与取消、失败保留缓存、群下载回执和并发去重、子文件夹核对、删除后重传及查询失败、OneBot 超管和群聊权限、后台进度接口鉴权及数据库离线读取 |
@@ -1633,7 +1643,7 @@ v1.19.3 验证：**684 项通过、1 项跳过**。覆盖真实排表/记录/轮
 
 ## 13. 运维与版本
 
-- **版本号有三处，必须同步改**：`metadata.yaml` 的 `version`、`main.py` 的 `@register(..., "1.43.1")`、`README.md` 第 3 行的版本徽章（实际漏改的就是这一处）
+- **版本号有三处，必须同步改**：`metadata.yaml` 的 `version`、`main.py` 的 `@register(..., "1.44.0")`、`README.md` 第 3 行的版本徽章（实际漏改的就是这一处）
 - **部署**：插件目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`，管理面板启用（`requirements.txt` 自动装 `aiomysql`、`Pillow`）
 - **启动即迁移**：`initialize()` 建库建表 + 跑 `_init_schema` 迁移；迁移异常会导致全插件"数据库未连接"
 - **凭据**：MySQL 密码存于 `data/config/astrbot_plugin_battle_report_config.json`；本仓库是公开仓库，勿把生产凭据写入代码或提交

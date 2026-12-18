@@ -1,11 +1,14 @@
-"""Core-dashboard-only team and member management; team web sessions are never managers."""
+"""AstrBot 后台管理员专用的战队、队员管理和 MC 对局查询。"""
 import asyncio
 import re
+from datetime import datetime, timezone
 
 try:
+    from .mc_arena import BEIJING
     from .official_sync import sync_official_mappings
     from .report_site import ComparisonError
 except ImportError:
+    from mc_arena import BEIJING
     from official_sync import sync_official_mappings
     from report_site import ComparisonError
 
@@ -62,6 +65,32 @@ class WebManagement:
         data=await request.json(default={})
         if not isinstance(data,dict):raise ComparisonError('管理参数无效。')
         return data
+
+    async def mc_battles(self, request):
+        db = self.db()
+        keyword, offset, limit = self.page(request)
+        order = request.query.get("order", "asc")
+        if order not in ("asc", "desc"):
+            raise ComparisonError("对局排序无效。")
+        month = request.query.get("month", "")
+        start = end = None
+        if month:
+            # MySQL 存储 UTC，按北京时间月初转换边界，保留时间列索引。
+            try:
+                if not re.fullmatch(r"[0-9]{4}-[0-9]{2}", month):
+                    raise ValueError
+                first = datetime.fromisoformat(month + "-01").replace(tzinfo=BEIJING)
+                following = first.replace(year=first.year + (first.month == 12), month=first.month % 12 + 1)
+                start, end = (d.astimezone(timezone.utc).replace(tzinfo=None) for d in (first, following))
+                if start.year < 1000:
+                    raise ValueError
+            except (ValueError, OverflowError):
+                raise ComparisonError("请选择有效的对局月份。") from None
+        data = await db.get_webui_mc_battles(keyword, start, end, offset, limit, newest=order == "desc")
+        for row in data["records"]:
+            for key in ("start_time", "end_time"):
+                row[key] = row[key].replace(tzinfo=timezone.utc).astimezone(BEIJING).isoformat(timespec="seconds")
+        return dict(data, offset=offset, limit=limit)
 
     async def teams(self, request):
         db=self.db();keyword,offset,limit=self.page(request)

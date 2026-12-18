@@ -14,6 +14,8 @@ let auditDetailTarget=null,auditDetailOffset=0,auditDetailSequence=0,auditDetail
 let auditDateTarget=null;
 let originalSequence=0;
 let superpreSequence = 0, superpreTimer;
+const mcPageSize = 30;
+let mcSequence = 0, mcOffset = 0, mcQuery;
 const selection = new Map();
 let dispatchId = '', dispatchTimer, dispatchSequence = 0, dispatchRunning = false;
 const dispatchLabels={prepared:'待确认',running:'发送中',completed:'全部发送成功',partial:'部分未完成',interrupted:'已中断'};
@@ -125,7 +127,9 @@ function readUrl() {
 }
 $('apply-url').addEventListener('click', () => { try { readUrl(); } catch(e) { notice(e.message); } });
 async function options(initial = false) {
+  const epoch = managementEpoch;
   const data = await bridge.apiGet('comparison/options');
+  if (epoch !== managementEpoch) return;
   dbReady = data.ready;
   pageRole=data.role;
   credentialTransport=data.secure_passwords===true;
@@ -257,7 +261,7 @@ function syncPageNumbers(state) {
   }
 }
 function syncSidePaging() {
-  if(['teams','members','superpre'].includes(view)){$('side-prev').disabled=true;$('side-next').disabled=true;$('page-numbers').hidden=true;return;}
+  if(['teams','members','superpre','mc'].includes(view)){$('side-prev').disabled=true;$('side-next').disabled=true;$('page-numbers').hidden=true;return;}
   const state=pagingState(), {comparison,ready}=state, prefix = comparison ? '' : view==='audit'?'audit-':'library-';
   for (const direction of ['prev','next']) {
     const button = $(`side-${direction}`);
@@ -603,10 +607,101 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) pollSuperpre();
 });
 
+function clearMC() {
+  mcSequence++;
+  mcQuery = undefined;
+  mcOffset = 0;
+  for (const id of ['mc-view','mc-list','mc-pagination','mc-error','mc-empty']) $(id).hidden = true;
+  for (const id of ['mc-count','mc-page-label','mc-error','mc-records']) $(id).replaceChildren();
+  $('mc-submit').disabled = false;
+  $('mc-list').removeAttribute('aria-busy');
+}
+
+function mcPlayer(name, dp, won) {
+  const player = node('div', null, 'mc-player');
+  const label = node('strong', name);
+  if (won) label.append(node('span', '胜', 'mc-win'));
+  player.append(label, node('small', `赛后 D.P ${dp == null ? '—' : Number(dp).toFixed(2)}`));
+  return player;
+}
+
+function mcBattleRow(game) {
+  const row = node('li', null, 'mc-row');
+  const time = node('time', game.start_time.slice(0, 10));
+  time.dateTime = game.start_time;
+  time.append(node('small', game.start_time.slice(11, 19)));
+  const score = node('div', `${game.userscorea ?? '—'} : ${game.userscoreb ?? '—'}`, 'mc-score');
+  if (game.winner == null) score.append(node('small', '平局'));
+  const seconds = (Date.parse(game.end_time) - Date.parse(game.start_time)) / 1000;
+  const duration = node('span', seconds >= 0 ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒` : '—', 'mc-duration');
+  duration.title = `结束时间 ${game.end_time.slice(0, 19).replace('T', ' ')}`;
+  row.append(time, mcPlayer(game.usernamea, game.pta, game.winner === game.usernamea),
+    score, mcPlayer(game.usernameb, game.ptb, game.winner === game.usernameb), duration);
+  return row;
+}
+
+function searchMC() {
+  if (view !== 'mc' || pageRole !== 'master') return;
+  mcQuery = {keyword: $('mc-keyword').value.trim(), month: $('mc-month').value, order: $('mc-order').value};
+  loadMC(0);
+}
+
+async function loadMC(offset) {
+  if (view !== 'mc' || pageRole !== 'master' || !mcQuery || offset < 0) return;
+  const version = ++mcSequence;
+  const current = () => version === mcSequence && view === 'mc' && pageRole === 'master';
+  $('mc-list').setAttribute('aria-busy', 'true');
+  $('mc-count').textContent = '正在读取…';
+  $('mc-submit').disabled = $('mc-prev').disabled = $('mc-next').disabled = true;
+  $('mc-empty').hidden = $('mc-error').hidden = true;
+  try {
+    const data = await bridge.apiGet('comparison/management/mc-battles', {...mcQuery, offset, limit: mcPageSize});
+    if (!current()) return;
+    if (offset && offset >= data.total) return loadMC(0);
+    const changedPage = offset !== mcOffset;
+    mcOffset = offset;
+    $('mc-count').textContent = `共 ${data.total} 场`;
+    $('mc-records').replaceChildren(...data.records.map(mcBattleRow));
+    $('mc-list').hidden = $('mc-pagination').hidden = !data.total;
+    if (!data.total) {
+      const filtered = mcQuery.keyword || mcQuery.month;
+      $('mc-empty').querySelector('h3').textContent = filtered ? '没有符合条件的对局' : '暂无 MC 对局';
+      $('mc-empty').querySelector('p').textContent = filtered ? '请调整 MC ID 或对局月份。' : '在主群使用 /MC 或 /我的MC 同步对局后，可在这里查看。';
+      $('mc-empty').hidden = false;
+    } else {
+      $('mc-page-label').textContent = `第 ${Math.floor(offset / mcPageSize) + 1} / ${Math.ceil(data.total / mcPageSize)} 页`;
+      $('mc-prev').disabled = offset === 0;
+      $('mc-next').disabled = offset + mcPageSize >= data.total;
+    }
+    if (changedPage && $('mc-view').getBoundingClientRect().top < 0) {
+      $('mc-view').scrollIntoView({block:'start'});
+    }
+  } catch (error) {
+    if (!current()) return;
+    $('mc-records').replaceChildren();
+    $('mc-list').hidden = $('mc-pagination').hidden = true;
+    $('mc-count').textContent = '读取失败';
+    $('mc-error').textContent = error.message;
+    $('mc-error').hidden = false;
+  } finally {
+    if (current()) {
+      $('mc-submit').disabled = false;
+      $('mc-list').removeAttribute('aria-busy');
+    }
+  }
+}
+
+$('mc-search').addEventListener('submit', event => {event.preventDefault(); searchMC();});
+$('mc-reset').addEventListener('click', () => {$('mc-search').reset(); searchMC();});
+$('mc-prev').addEventListener('click', () => loadMC(mcOffset - mcPageSize));
+$('mc-next').addEventListener('click', () => loadMC(mcOffset + mcPageSize));
+
 function activateView(next) {
   const management=['teams','members'].includes(next);
   const superpre = next === 'superpre';
-  if((management || superpre) && pageRole!=='master')return;
+  const masterView = management || superpre || next === 'mc';
+  if (masterView && pageRole !== 'master') return;
+  if (view === 'mc') clearMC();
   if($('original-report-dialog').open)closeOriginalReport();
   if($('delete-report-dialog').open)closeReportDelete();
   if (view === 'superpre') resetSuperpre();
@@ -616,12 +711,20 @@ function activateView(next) {
   if($('audit-detail').open)$('audit-detail').close();
   $('management-view').hidden=!management;
   $('superpre-view').hidden = !superpre;
-  document.querySelector('.query-card').hidden=management || superpre || view==='audit';
+  $('mc-view').hidden = view !== 'mc';
+  document.querySelector('.query-card').hidden=masterView || view==='audit';
   $('audit-query').hidden=view!=='audit';$('audit-view').hidden=view!=='audit';
-  document.querySelector('.selection-bar').hidden=management || superpre || view==='audit';
-  document.querySelector('.report-layout').hidden=management || superpre;
-  document.querySelector('.footnote').hidden=management || superpre || view==='audit';
+  document.querySelector('.selection-bar').hidden=masterView || view==='audit';
+  document.querySelector('.report-layout').hidden=masterView;
+  document.querySelector('.footnote').hidden=masterView || view==='audit';
   document.querySelectorAll('#view-tabs button').forEach(b=>{b.classList.toggle('active',b.dataset.view===view);b.setAttribute('aria-pressed',String(b.dataset.view===view));});
+  if (view === 'mc') {
+    librarySequence++;
+    notice();
+    syncSidePaging();
+    searchMC();
+    return;
+  }
   if (superpre) {
     librarySequence++;
     syncSidePaging();
@@ -1267,6 +1370,8 @@ $('management-confirm-yes').addEventListener('click',async()=>{const pending=con
 $('management-confirm-dialog').addEventListener('close',()=>{confirmPlayer=null;});
 $('management-player-dialog').addEventListener('close',()=>{playerSequence++;playerTarget=null;$('management-player-records').replaceChildren();$('management-player-owned').textContent='';});
 function clearManagement(){
+  clearMC();
+  $('mc-search').reset();
   clearAdminPicker();
   resetSuperpre();
   $('superpre-view').hidden = true;
@@ -1301,6 +1406,7 @@ function clearSession(){
 }
 async function initializePage(){
   const data=await options(true);
+  if (!data) return;
   $('run-message').textContent=dbReady?'选择范围，开始一次核对。':'插件数据库尚未连接。';
   const active=data.history.find(j=>['pending','running'].includes(j.status));
   if(active){jobId=active.id;setRunning(true);await refresh();}
