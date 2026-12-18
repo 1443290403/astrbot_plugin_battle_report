@@ -1880,3 +1880,98 @@ def test_mc_bindings_are_personal_team_scoped_and_survive_schema_replay():
         assert not await db.get_user_by_qq("KC", "123")
         assert (await db._query("SELECT MAX(version) AS v FROM schema_version"))[0]["v"] == SCHEMA_VERSION
     _with_db(run)
+
+
+def test_mc_mysql_incremental_sync_both_players_and_reload():
+    from datetime import datetime, timedelta
+    import httpx
+    import mc_arena as mc
+
+    async def run(db):
+        await db.bind_mc_id("KC", "123", "Alpha")
+        for table in ("mc_player_battles", "mc_battles", "mc_profiles"):
+            await db._execute(f"DROP TABLE {table}")
+        await db._execute("UPDATE schema_version SET version=24")
+        await db._init_schema()
+        assert await db.get_mc_ids("KC", "123") == ["Alpha"]
+        now = datetime(2026, 12, 20, 18, tzinfo=mc.BEIJING)
+        month = now.date().replace(day=1)
+
+        def battle(i):
+            t = now - timedelta(minutes=400-i)
+            return dict(usernamea="Alpha", usernameb="对手", start_time=t.isoformat(),
+                        end_time=(t+timedelta(seconds=10, microseconds=32)).isoformat(),
+                        type="athletic", userscorea=2, userscoreb=1, winner="Alpha",
+                        pta=1100+i, ptb=1500-i)
+
+        rows = [battle(i) for i in reversed(range(237))]
+        calls = []
+        clock = [0.]
+
+        async def sleep(seconds):
+            clock[0] += seconds
+
+        def reply(request):
+            path = request.url.path.split("/")[-1]
+            calls.append(path)
+            args = request.url.params
+            if path == "user":
+                alpha = args["username"] == "Alpha"
+                return httpx.Response(200, json=dict(
+                    pt=rows[0]["pta" if alpha else "ptb"], arena_rank=len(calls),
+                    athletic_all=len(rows), athletic_draw=0, athletic_win=len(rows) if alpha else 0,
+                    athletic_lose=0 if alpha else len(rows)))
+            start = (int(args["page"])-1)*100
+            return httpx.Response(200, json=dict(total=len(rows), data=rows[start:start+100]))
+
+        def client():
+            return mc.MCClient(db, clock=lambda: clock[0], sleep=sleep, transport=httpx.MockTransport(reply))
+
+        bot = client()
+        first = await bot.report("Alpha", group="one", now=now)
+        assert first.history.monthly.wins == 237
+        assert [v for _, v in first.history.points] == list(range(1100, 1337))
+        assert await bot.report("Alpha", group="two", now=now) == first
+        assert calls == ["user", "history", "history", "history"]
+        await bot.close()
+        await db._init_schema()
+        bot = client()
+        unchanged = await bot.report("Alpha", group="one", now=now)
+        assert unchanged.profile.rank == 5 and unchanged.history == first.history
+        assert len(calls) == 5 and calls[-1] == "user"
+        assert (await db.get_mc_profile("Alpha"))["arena_rank"] == 5
+        assert not await db.get_mc_profile("alpha")
+        clock[0] += 301
+        rows.insert(0, battle(237))
+        added = await bot.report("Alpha", group="one", now=now)
+        assert added.history.monthly.wins == 238
+        assert len(calls) == 7 and calls[-2:] == ["user", "history"]
+        other = await bot.report("对手", group="two", now=now)
+        assert other.history.monthly.losses == 238
+        assert other.history.points[-1][1] == 1263
+        assert (await db._query("SELECT COUNT(*) AS n FROM mc_battles"))[0]["n"] == 238
+        assert (await db._query("SELECT COUNT(*) AS n FROM mc_player_battles"))[0]["n"] == 476
+        saved = await db.get_mc_battles("Alpha", month)
+        assert saved[0]["end_time"].microsecond == 32
+        assert saved[0]["userscorea"] == 2 and saved[0]["userscoreb"] == 1
+        version = (await db.get_mc_profile("Alpha"))["revision"]
+        with pytest.raises(RuntimeError, match="场次不一致"):
+            await db.sync_mc_data("Alpha", month, added.profile, version, 239, 240,
+                                  [mc._game(battle(238), "Alpha")], set())
+        assert (await db.get_mc_profile("Alpha"))["revision"] == version
+        assert len(await db.get_mc_battles("Alpha", month)) == 238
+        assert (await db._query("SELECT COUNT(*) AS n FROM mc_battles"))[0]["n"] == 238
+        with pytest.raises(RuntimeError, match="另一请求"):
+            await db.sync_mc_data("Alpha", month, first.profile, version-1, 237, 237, [], set())
+        # 只改库中的赛后积分，证明没有新增时从数据库生成走势。
+        await db._execute("UPDATE mc_battles SET pta=1666.5 WHERE battle_key=%s", (saved[0]["battle_key"],))
+        clock[0] += 301
+        again = await bot.report("Alpha", group="one", now=now)
+        assert calls[-1] == "user" and again.history.points[-1][1] == 1666.5
+        jan = now.replace(year=2027, month=1)
+        following = await bot.report("Alpha", group="one", now=jan)
+        assert calls[-1] == "user" and not following.history.points
+        assert len(await db.get_mc_battles("Alpha", month)) == 238
+        await bot.close()
+
+    _with_db(run)

@@ -35,7 +35,7 @@ except ImportError:  # 单元测试以顶层模块方式导入 database
     )
     from friendly_audit import friendly_date_projection, friendly_side
 
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 
 _DB_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
@@ -554,6 +554,37 @@ class Database:
                         created_at BIGINT NOT NULL,
                         PRIMARY KEY (home_team, owner_id, mc_id)
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"""
+                )
+                # v25：公开竞技资料、唯一对局、已同步的个人月度对局范围。
+                await cur.execute(
+                    """CREATE TABLE IF NOT EXISTS mc_profiles (
+                        username VARCHAR(100) PRIMARY KEY,
+                        pt DOUBLE NOT NULL, arena_rank BIGINT NOT NULL,
+                        athletic_all BIGINT NOT NULL, athletic_win BIGINT NOT NULL,
+                        athletic_lose BIGINT NOT NULL, athletic_draw BIGINT NOT NULL,
+                        athletic_wl_ratio DOUBLE NULL,
+                        sync_month DATE NOT NULL, history_total BIGINT NULL,
+                        month_count INT NOT NULL, needs_refresh BOOLEAN NOT NULL, revision BIGINT NOT NULL,
+                        updated_at DATETIME(6) NOT NULL
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"""
+                )
+                await cur.execute(
+                    """CREATE TABLE IF NOT EXISTS mc_battles (
+                        battle_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+                        usernamea VARCHAR(100) NOT NULL, usernameb VARCHAR(100) NOT NULL,
+                        start_time DATETIME(6) NOT NULL, end_time DATETIME(6) NOT NULL,
+                        winner VARCHAR(100) NULL, pta DOUBLE NOT NULL, ptb DOUBLE NOT NULL,
+                        userscorea INT NULL, userscoreb INT NULL,
+                        UNIQUE KEY uk_mc_battle (usernamea, usernameb, end_time)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"""
+                )
+                await cur.execute(
+                    """CREATE TABLE IF NOT EXISTS mc_player_battles (
+                        username VARCHAR(100) NOT NULL, month_start DATE NOT NULL,
+                        battle_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+                        PRIMARY KEY (username, month_start, battle_key),
+                        FOREIGN KEY (battle_key) REFERENCES mc_battles(battle_key)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"""
                 )
                 if current < SCHEMA_VERSION:
                     await cur.execute("INSERT INTO schema_version (version) VALUES (%s)", (SCHEMA_VERSION,))
@@ -1163,6 +1194,77 @@ class Database:
             (home_team, owner_id),
         )
         return [row["mc_id"] for row in rows]
+
+    async def get_mc_profile(self, name):
+        rows = await self._query("SELECT * FROM mc_profiles WHERE username=%s", (name,))
+        return rows[0] if rows else None
+
+    _MC_MONTH_SQL = """SELECT b.* FROM mc_player_battles p
+                       JOIN mc_battles b ON b.battle_key=p.battle_key
+                       WHERE p.username=%s AND p.month_start=%s
+                       ORDER BY b.start_time DESC,b.end_time DESC,b.battle_key"""
+
+    async def get_mc_battles(self, name, month):
+        return await self._query(self._MC_MONTH_SQL, (name, month))
+
+    async def sync_mc_data(self, name, month, profile, revision, history_total, count, changed, removed,
+                           *, needs_refresh=False):
+        """在网络请求结束后短事务同步资料和变动的对局，返回本月实际入库记录。"""
+        async with self._locked_connection(f"mc:{self.db}:{name}", "MC 同步繁忙") as conn:
+            await conn.begin()
+            try:
+                async with conn.cursor(aiomysql.DictCursor) as cur:
+                    await cur.execute("SELECT revision FROM mc_profiles WHERE username=%s FOR UPDATE", (name,))
+                    current = await cur.fetchone()
+                    if (current["revision"] if current else 0) != revision:
+                        raise RuntimeError("MC 资料已由另一请求更新")
+                    values = (profile.dp, profile.rank, *profile.counters, profile.results.rate,
+                              month, history_total, count, needs_refresh, revision + 1, name)
+                    if current:
+                        await cur.execute(
+                            """UPDATE mc_profiles SET pt=%s,arena_rank=%s,athletic_all=%s,
+                               athletic_win=%s,athletic_lose=%s,athletic_draw=%s,athletic_wl_ratio=%s,
+                               sync_month=%s,history_total=%s,month_count=%s,needs_refresh=%s,revision=%s,
+                               updated_at=UTC_TIMESTAMP(6) WHERE username=%s""", values)
+                    else:
+                        await cur.execute(
+                            """INSERT INTO mc_profiles (pt,arena_rank,athletic_all,athletic_win,
+                               athletic_lose,athletic_draw,athletic_wl_ratio,sync_month,history_total,
+                               month_count,needs_refresh,revision,username,updated_at)
+                               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,UTC_TIMESTAMP(6))""", values)
+                    if changed:
+                        # 固定写入顺序。两位玩家查询同一场时共用一条对局。
+                        games = sorted(changed, key=lambda g: g.identity)
+                        # aiomysql 的 executemany 不合并带 AS new 的批量插入，按百场生成占位符。
+                        for offset in range(0, len(games), 100):
+                            batch = games[offset:offset + 100]
+                            records = ",".join(["(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"] * len(batch))
+                            await cur.execute(
+                                f"""INSERT INTO mc_battles (battle_key,usernamea,usernameb,start_time,
+                                   end_time,winner,pta,ptb,userscorea,userscoreb)
+                                   VALUES {records} AS new
+                                   ON DUPLICATE KEY UPDATE start_time=new.start_time,winner=new.winner,
+                                   pta=new.pta,ptb=new.ptb,userscorea=new.userscorea,userscoreb=new.userscoreb""",
+                                [v for g in batch for v in (g.identity, *g.values)])
+                            refs = ",".join(["(%s,%s,%s)"] * len(batch))
+                            await cur.execute(
+                                f"""INSERT INTO mc_player_battles (username,month_start,battle_key)
+                                   VALUES {refs} AS new ON DUPLICATE KEY UPDATE battle_key=new.battle_key""",
+                                [v for g in batch for v in (name, month, g.identity)])
+                    if removed:
+                        # 仅核对本人的本月关联，保留历史月份和对手的记录。
+                        await cur.executemany(
+                            "DELETE FROM mc_player_battles WHERE username=%s AND month_start=%s AND battle_key=%s",
+                            [(name, month, key) for key in removed])
+                    await cur.execute(self._MC_MONTH_SQL, (name, month))
+                    rows = list(await cur.fetchall())
+                    if len(rows) != count:
+                        raise RuntimeError("MC 本月入库场次不一致")
+                await conn.commit()
+                return rows
+            except BaseException:
+                await conn.rollback()
+                raise
 
     async def bind_mc_id(self, home_team: str, owner_id: str, mc_id: str) -> bool:
         try:

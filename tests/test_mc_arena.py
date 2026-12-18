@@ -19,18 +19,54 @@ USER = {"pt": 1368, "arena_rank": "123", "athletic_win": 63, "athletic_lose": 36
 def game(start, name="陆枫", side="a", winner="陆枫", dp=1288.25):
     return {"usernamea": name if side == "a" else "对手",
             "usernameb": name if side == "b" else "对手",
-            "type": "athletic", "winner": winner, "start_time": start,
+            "type": "athletic", "winner": winner, "start_time": start, "end_time": start,
             "pta_ex": 999, "ptb_ex": 998, "pta": dp if side == "a" else 800,
             "ptb": dp if side == "b" else 900}
 
 
+class TestStore:
+    """仅模拟 SQL 边界，真实的主键、事务与回读另有 MySQL 集成测试。"""
+    __test__ = False
+
+    def __init__(self):
+        self.profiles = {}
+        self.months = {}
+        self.writes = []
+
+    async def get_mc_profile(self, name):
+        return self.profiles.get(name)
+
+    async def get_mc_battles(self, name, month):
+        rows = self.months.get((name, month), {}).values()
+        return sorted(rows, key=lambda r: (r["start_time"], r["end_time"]), reverse=True)
+
+    async def sync_mc_data(self, name, month, profile, revision, total, count, changed, removed,
+                           *, needs_refresh=False):
+        self.writes.append((len(changed), len(removed)))
+        self.profiles[name] = dict(
+            pt=profile.dp, arena_rank=profile.rank, athletic_all=profile.total,
+            athletic_win=profile.results.wins, athletic_lose=profile.results.losses,
+            athletic_draw=profile.results.draws, athletic_wl_ratio=profile.results.rate,
+            sync_month=month, history_total=total, month_count=count, needs_refresh=needs_refresh, revision=revision+1)
+        items = self.months.setdefault((name, month), {})
+        for key in removed:
+            del items[key]
+        fields = ("usernamea", "usernameb", "start_time", "end_time", "winner",
+                  "pta", "ptb", "userscorea", "userscoreb")
+        for game in changed:
+            items[game.identity] = dict(zip(fields, game.values, strict=True))
+        assert len(items) == count
+        return await self.get_mc_battles(name, month)
+
+
 class Stub:
-    def __init__(self, callback, cache_dir=None):
+    def __init__(self, callback, db=None):
         self.now = 0
         self.calls = []
         self.callback = callback
         self.active = 0
-        self.client = mc.MCClient(transport=httpx.MockTransport(self.handle), cache_dir=cache_dir,
+        self.db = db or TestStore()
+        self.client = mc.MCClient(self.db, transport=httpx.MockTransport(self.handle),
                                   clock=lambda: self.now, sleep=self.sleep)
 
     async def sleep(self, seconds):
@@ -109,7 +145,7 @@ def _season(count):
                  winner=("陆枫", "对手", "none")[i % 3]) for i in reversed(range(count))]
 
 
-def _season_stub(rows, cache_dir=None):
+def _season_stub(rows, db=None):
     def respond(path, params):
         if path == "user":
             return dict(USER, athletic_all=len(rows), athletic_win=sum(r["winner"] == "陆枫" for r in rows),
@@ -120,7 +156,7 @@ def _season_stub(rows, cache_dir=None):
             raise httpx.ReadTimeout("offline")
         return {"total": len(rows), "data": rows[(page-1)*100:page*100]}
 
-    stub = Stub(respond, cache_dir)
+    stub = Stub(respond, db)
     stub.rank, stub.fail = 123, None
     return stub
 
@@ -132,6 +168,7 @@ def test_mc_profile_probe_and_incremental_month_updates(added, pages):
         stub = _season_stub(rows)
         old = await stub.client.report("陆枫", group="one", now=NOW)
         assert len(old.history.points) == 237 and len(stub.calls) == 4
+        assert stub.db.writes == [(237, 0)]
         rows[:] = _season(237 + added)
         stub.rank = 77
         assert await stub.client.report("陆枫", group="two", now=NOW) == old
@@ -140,6 +177,7 @@ def test_mc_profile_probe_and_incremental_month_updates(added, pages):
         a, b = await asyncio.gather(*(stub.client.report("陆枫", group=g, now=NOW)
                                       for g in ("one", "two")))
         assert a == b and a.profile.rank == 77
+        assert stub.db.writes == [(237, 0), (added, 0)]
         assert a.history.monthly.cells()[:3] == a.profile.results.cells()[:3]
         assert [v for _, v in a.history.points] == list(range(1000, 1237+added))
         assert [path for _, path, _ in stub.calls[4:]] == ["user"] + ["history"] * pages
@@ -168,20 +206,18 @@ def test_mc_corrections_fall_back_to_normal_pagination(change):
         report = await stub.client.report("陆枫", group="one", now=NOW)
         assert not report.history.note
         assert [v for _, v in report.history.points] == [row["pta"] for row in reversed(rows)]
-        assert [path for _, path, _ in stub.calls[4:]] == ["user"] + ["history"] * 3
+        assert [path for _, path, _ in stub.calls[4:]] == ["user"] + ["history"] * (0 if change == "dp_only" else 3)
     asyncio.run(run())
 
 
-def test_mc_disk_cache_restart_partial_failure_and_recovery(tmp_path):
+def test_mc_database_survives_restart_partial_failure_and_recovery():
     async def run():
         rows = _season(237)
-        stub = _season_stub(rows, tmp_path)
+        db = TestStore()
+        stub = _season_stub(rows, db)
         old = await stub.client.report("陆枫", group="one", now=NOW)
         await stub.client.close()
-        path, = tmp_path.glob("*.json")
-        data = path.read_bytes()
-        assert "陆枫" not in path.name and "对手" not in data.decode()
-        stub = _season_stub(rows, tmp_path)
+        stub = _season_stub(rows, db)
         assert await stub.client.report("陆枫", group="two", now=NOW) == old
         assert [p for _, p, _ in stub.calls] == ["user"]
         rows[:] = _season(338)
@@ -189,47 +225,26 @@ def test_mc_disk_cache_restart_partial_failure_and_recovery(tmp_path):
         stub.now += mc.CACHE_SECONDS + 1
         partial = await stub.client.report("陆枫", group="one", now=NOW)
         assert partial.history.note and partial.history.monthly is None
-        assert len(partial.history.points) == 100 and path.read_bytes() == data
+        assert not partial.history.points and db.profiles["陆枫"]["month_count"] == 237
+        assert len(db.writes) == 2
         await stub.client.close()
-        stub = _season_stub(rows, tmp_path)
+        stub = _season_stub(rows, db)
         recovered = await stub.client.report("陆枫", group="three", now=NOW)
         assert len(recovered.history.points) == 338 and len(stub.calls) == 3
-        assert path.read_bytes() != data
-        await stub.client.close()
-        path.write_text("corrupt")
-        stub = _season_stub(rows, tmp_path)
-        assert await stub.client.report("陆枫", group="one", now=NOW) == recovered
-        assert len(stub.calls) == 5
+        assert db.writes[-1] == (101, 0)
     asyncio.run(run())
 
 
-def test_mc_disk_cache_respects_month_and_falls_back_when_unwritable(tmp_path):
-    async def run():
-        rows = _season(5)
-        stub = _season_stub(rows, tmp_path)
-        await stub.client.report("陆枫", group="one", now=NOW)
-        await stub.client.close()
-        stub = _season_stub(rows, tmp_path)
-        report = await stub.client.report("陆枫", group="two", now=NOW.replace(year=2027, month=1))
-        assert not report.history.points and len(stub.calls) == 2
-        bad_dir = tmp_path / "not_a_dir"
-        bad_dir.write_text("reserved")
-        stub = _season_stub(rows, bad_dir)
-        a = await stub.client.report("陆枫", group="one", now=NOW)
-        stub.now += mc.CACHE_SECONDS + 1
-        b = await stub.client.report("陆枫", group="one", now=NOW)
-        assert not a.history.note and a == b and len(stub.calls) == 3
-        assert bad_dir.read_text() == "reserved"
-    asyncio.run(run())
-
-
-def test_lagging_history_does_not_replace_complete_cache(tmp_path):
+@pytest.mark.parametrize("with_total", [False, True])
+def test_lagging_history_does_not_advance_saved_counts(with_total):
     async def run():
         rows = _season(237)
-        stub = _season_stub(rows, tmp_path)
+        stub = _season_stub(rows)
+        if not with_total:
+            original = stub.callback
+            stub.callback = lambda p, args: (original(p, args) if p == "user" else
+                                               {"data": original(p, args)["data"]})
         await stub.client.report("陆枫", group="one", now=NOW)
-        path, = tmp_path.glob("*.json")
-        previous = path.read_bytes()
         fresh = _season_stub(_season(238))
         old_response = stub.callback
         stub.callback = lambda p, args: (fresh.callback(p, args) if p == "user"
@@ -237,35 +252,26 @@ def test_lagging_history_does_not_replace_complete_cache(tmp_path):
         stub.now += mc.CACHE_SECONDS + 1
         report = await stub.client.report("陆枫", group="one", now=NOW)
         assert "尚未同步" in report.history.note and report.history.monthly is None
-        assert path.read_bytes() == previous
-        stub.now += 61
+        assert stub.db.writes == [(237, 0)]
         rows[:] = _season(238)
         report = await stub.client.report("陆枫", group="one", now=NOW)
         assert not report.history.note and len(report.history.points) == 238
-        assert path.read_bytes() != previous
+        assert stub.db.writes[-1] == (1, 0)
     asyncio.run(run())
 
 
-def test_mc_month_cache_is_bounded_and_uses_exact_names(tmp_path, monkeypatch):
-    monkeypatch.setattr(mc, "MONTH_CACHE_LIMIT", 2)
-    unrelated = tmp_path / "v1-notes.json"
-    unrelated.write_text("keep")
-
-    async def run():
-        def respond(path, params):
-            if path == "user":
-                return USER
-            name = params["username"]
-            return {"total": 1, "data": [game(NOW.isoformat(), name=name, winner=name)]}
-
-        stub = Stub(respond, tmp_path)
-        for name in ("Ice", "ice", "../名字"):
-            await stub.client.report(name, group="one", now=NOW)
-        assert len(stub.calls) == 6 and len(stub.client._months) == 2
-        assert len(list(tmp_path.glob("*.json"))) == 3
-        assert unrelated.read_text() == "keep"
-        assert all(len(p.stem) == 67 for p in tmp_path.glob("*.json") if p != unrelated)
-    asyncio.run(run())
+def test_mc_composite_key_uses_both_names_and_normalized_end_time():
+    row = game(NOW.isoformat())
+    first = mc._game(row, "陆枫")
+    assert first.identity == mc._game(row, "对手").identity
+    same = dict(row, start_time="2026-12-17T09:35:00Z", end_time="2026-12-17T10:00:00Z", pta=998)
+    assert first.identity == mc._game(same, "陆枫").identity
+    assert first.identity != mc._game(dict(row, end_time="2026-12-17T10:00:00.000001Z"), "陆枫").identity
+    assert first.identity != mc._game(dict(row, usernameb="其他"), "陆枫").identity
+    assert first.identity != mc._game(dict(row, usernamea="对手", usernameb="陆枫"), "陆枫").identity
+    del row["end_time"]
+    with pytest.raises(KeyError):
+        mc._game(row, "陆枫")
 
 
 def test_trend_and_stats_only_use_this_month_on_a_mixed_page():
@@ -288,6 +294,13 @@ def test_trend_and_stats_only_use_this_month_on_a_mixed_page():
         assert "本月 D.P" in report.text() and "1300.00 → 1350.00" in report.text()
         assert "1299" not in report.text() and "1999" not in report.text()
         assert len(stub.calls) == 2
+        assert stub.db.profiles["陆枫"]["needs_refresh"]
+        stub.now += 301
+        after = await stub.client.report("陆枫", group="one", now=NOW + timedelta(minutes=6))
+        assert len(stub.calls) == 4
+        assert [dp for _, dp in after.history.points] == [1300, 1350, 1999]
+        assert not stub.db.profiles["陆枫"]["needs_refresh"]
+        assert stub.db.writes == [(2, 0), (1, 0)]
     asyncio.run(run())
 
 
@@ -377,7 +390,7 @@ def test_mc_chart_tick_labels_match_plotted_games(tmp_path, monkeypatch, count):
         assert min(gaps) > 90
 
 
-def test_partial_trend_keeps_complete_pages_only_in_time_order():
+def test_partial_trend_never_uses_uncommitted_rows():
     def respond(path, params):
         if path == "user":
             return USER
@@ -391,7 +404,7 @@ def test_partial_trend_keeps_complete_pages_only_in_time_order():
         stub = Stub(respond)
         report = await stub.client.report("陆枫", group="one", now=NOW)
         assert report.history.monthly is None and report.history.note
-        assert [dp for _, dp in report.history.points] == [1298, 1299]
+        assert not report.history.points and not stub.db.writes
         assert len(stub.calls) == 4
     asyncio.run(run())
 
@@ -404,7 +417,7 @@ def test_no_games_and_month_rollover_are_not_fetch_failures(tmp_path):
             assert report.history.monthly.cells() == ("0", "0", "0", "—")
             assert not report.history.note
             assert chart.make_mc_image(report, tmp_path/"empty.png").is_file()
-        assert len(stub.calls) == 3
+        assert len(stub.calls) == 4
     asyncio.run(run())
 
 
@@ -521,7 +534,7 @@ def test_incomplete_history_never_presents_partial_month_as_complete(failure, mo
         stub = Stub(respond)
         report = await stub.client.report("陆枫", group="one", now=NOW)
         assert report.history.note and report.history.monthly is None
-        assert report.history.points == ((NOW, 1288.25),)
+        assert not report.history.points and not stub.db.writes
         assert report.profile.rank == 123 and "本月  — 胜" in report.text()
         assert len(stub.calls) == (2 if failure == "limit" else 3)
     asyncio.run(run())

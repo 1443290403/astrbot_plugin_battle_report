@@ -4586,7 +4586,7 @@ def test_mc_binding_ignores_query_queue_and_cooldown(plugin_module, tmp_path, un
     obj = plugin(plugin_module, tmp_path)
     obj.db.get_group_chat_type_setting.return_value = '主群'
     obj.db.bind_mc_id = AsyncMock(return_value=True)
-    obj._mc = plugin_module.MCClient(clock=lambda: 0)
+    obj._mc = plugin_module.MCClient(obj.db, clock=lambda: 0)
     obj._mc._request = AsyncMock(side_effect=AssertionError('unexpected MC request'))
     group = ('aiocqhttp', '', '100')
     if unavailable == 'full':
