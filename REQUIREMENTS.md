@@ -1,6 +1,6 @@
 # 战队对战战报插件 —— 需求文档（REQUIREMENTS.md）
 
-> 对应版本：`1.45.0`｜数据库 `SCHEMA_VERSION = 27`｜每人每队一个 MC ID
+> 对应版本：`1.45.1`｜数据库 `SCHEMA_VERSION = 27`｜每人每队一个 MC ID
 > 代码基准：本目录（`battle-report/`）当前工作区
 
 ---
@@ -620,6 +620,8 @@ v1.31.1：设置管理员成功后同步密码账号；DB就绪后用`get_team_a
 - OneBot 非空的「仅开放勾选指令」名单遗漏 MC 时，平台前置过滤和运行期分流保留标准 MC 处理器用于回复配置位置。`_mc_command` 在访问数据库、解析参数及排队前复核实际权限。拒绝时只提示连接专属规则或平台默认权限，其他平台、全屏蔽和空名单保留静默规则。调试模式下记录标准命令名、平台、连接、唤醒、授权和处理器是否入选，不写账号名。
 - 单发 `/MC` 在主群返回本地用法。v1.42.2 起，绑定和解绑只操作本地数据库，不检查 MC 账号是否存在，不访问 MC 客户端、缓存、查询队列或限频状态。
 - 四个入口统一使用 `_require_home(main_only=True)`。先检查禁群、战队、主群属性，再读取绑定或访问 MC。QQ 官方端可继承已配对群的设置，个人操作只取已验证的原 QQ。非 QQ 平台将适配器名加入用户标识。绑定仅用于个人快捷查询，不能作为账号归属证明，不参与本地角色聚合或权限判断。
+- 切换成功后回复“你的 MC ID 已切换为「新账号」，用 /我的MC 查询喵。”
+- `/MC` 和 `/我的MC` 命中缓存时直接返回结果，队列满或限流仍提示原因。普通查询进度提示统一为“正在查询 MC 竞技场，请稍候喵。”
 - 每人每队最多绑定一个账号。`single_name` 保留大小写和内部空格，长度 1 至 64 个可见字符。使用 `bind_mc_id` 单条原子写入，依靠 `(home_team, owner_id)` 主键限制并发。新绑定返回成功，重复提交同名不改时间，换名直接切换并刷新绑定时间，无需先解绑。解绑要求战队、本人和当前 MC ID 同时匹配。切换和解绑均不改竞技资料、对局或参赛 ID。
 - `/我的MC` 仅查询当前账号，兼容旧参数 1，其他页码提示正确用法。查不到账号时仍保留绑定。公开查询无需绑定。
 - 参照 [MyCard 服务端](https://github.com/mycard/ygopro-arena-revive/blob/aef690fdd42cff1b04570a15a7c43c0805395b01/src/app.service.ts#L1484-L1610) 与 [官方战绩页](https://github.com/mycard/ygopro-arena-web/blob/301f9b722a1fc670c20d894e9e7521bd908575e4/src/components/Profile.vue#L22-L49)。`user` 使用 `pt`、`arena_rank` 和 `athletic_*`。累计胜率优先取百分数 `athletic_wl_ratio`。竞技记录为空、无排名且仅有默认 1000 分时提示未查到。
@@ -1649,7 +1651,7 @@ v1.19.3 验证：**684 项通过、1 项跳过**。覆盖真实排表/记录/轮
 
 ## 13. 运维与版本
 
-- **版本号有三处，必须同步改**：`metadata.yaml` 的 `version`、`main.py` 的 `@register(..., "1.45.0")`、`README.md` 第 3 行的版本徽章（实际漏改的就是这一处）
+- **版本号有三处，必须同步改**：`metadata.yaml` 的 `version`、`main.py` 的 `@register(..., "1.45.1")`、`README.md` 第 3 行的版本徽章（实际漏改的就是这一处）
 - **部署**：插件目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`，管理面板启用（`requirements.txt` 自动装 `aiomysql`、`Pillow`）
 - **启动即迁移**：`initialize()` 建库建表 + 跑 `_init_schema` 迁移；迁移异常会导致全插件"数据库未连接"
 - **凭据**：MySQL 密码存于 `data/config/astrbot_plugin_battle_report_config.json`；本仓库是公开仓库，勿把生产凭据写入代码或提交

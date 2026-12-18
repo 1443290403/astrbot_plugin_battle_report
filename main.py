@@ -485,7 +485,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.45.0")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.45.1")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -2318,7 +2318,7 @@ class BattleReportPlugin(Star):
                 if command == "绑定MC":
                     result = await self.db.bind_mc_id(home, owner, name)
                     if result == MCBindingResult.SWITCHED:
-                        message = f"本队的 MC ID 已切换为「{name}」"
+                        message = f"你的 MC ID 已切换为「{name}」"
                     elif result == MCBindingResult.CREATED:
                         message = f"MC「{name}」绑定成功"
                     else:
@@ -2329,7 +2329,7 @@ class BattleReportPlugin(Star):
             connection = getattr(event, "get_platform_id", lambda: "")()
             group = (platform, connection, str(event.get_group_id()))
             if not self._mc.has_report(name):
-                yield event.plain_result("正在查询 MC 竞技场，已按群排队，请稍候喵。")
+                yield event.plain_result("正在查询 MC 竞技场，请稍候喵。")
             try:
                 report = await self._mc.report(name, group=group)
             except MCError as exc:

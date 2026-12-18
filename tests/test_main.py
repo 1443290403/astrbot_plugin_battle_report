@@ -4578,7 +4578,7 @@ def test_mc_binding_and_unbinding_are_local_and_deduplicated(plugin_module, tmp_
         assert '请用' in asyncio.run(collect(obj.bind_mc(event(invalid))))[0]
     assert obj.db.bind_mc_id.await_count == 2
     switched = asyncio.run(collect(obj.bind_mc(event('/绑定mC 陆枫'))))
-    assert len(switched) == 1 and '已切换' in switched[0] and '陆枫' in switched[0]
+    assert switched == ['你的 MC ID 已切换为「陆枫」，用 /我的MC 查询喵。']
     obj.db.bind_mc_id.assert_awaited_with('KC', '10001', '陆枫')
     obj.db.get_mc_ids.assert_not_awaited()
     assert not obj._mc.mock_calls
@@ -4620,11 +4620,12 @@ def test_mc_public_lookup_and_current_id_with_text_fallback(plugin_module, tmp_p
     make = Mock()
     monkeypatch.setattr(plugin_module.chart, 'make_mc_image', make)
     out = asyncio.run(collect(obj.query_mc(event('/mC "Ice  Player"'))))
-    assert '正在查询' in out[0] and out[1][0].file.endswith('.png')
+    assert out[0] == '正在查询 MC 竞技场，请稍候喵。' and out[1][0].file.endswith('.png')
     obj._mc.report.assert_awaited_once_with('Ice  Player', group=('aiocqhttp', '', '100'))
     obj.db.get_mc_ids.assert_not_awaited()
     make.side_effect = OSError('missing font')
     out = asyncio.run(collect(obj.my_mc(event('/我的Mc'))))
+    assert out[0] == '正在查询 MC 竞技场，请稍候喵。'
     assert len(out) == 2 and 'D.P' in out[1] and '胜率' in out[1]
     obj.db.get_mc_ids.assert_awaited_once_with('KC', '10001')
     assert [c.args[0] for c in obj._mc.report.await_args_list] == ['Ice  Player', 'Ice']
