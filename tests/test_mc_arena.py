@@ -159,6 +159,57 @@ def test_more_than_100_this_month_includes_all_games_in_trend_and_stats():
     asyncio.run(run())
 
 
+def test_mc_ticks_are_even_and_include_both_endpoints_with_at_most_five_labels():
+    assert list(chart._mc_tick_indices(0)) == []
+    for count in range(1, mc.PAGE_SIZE * mc.MAX_PAGES + 1):
+        ticks = list(chart._mc_tick_indices(count))
+        assert min(count, 2) <= len(ticks) <= 5
+        assert ticks[0] == 0 and ticks[-1] == count - 1
+        if count <= 5:
+            assert ticks == list(range(count))
+        if count > 1:
+            assert ticks[1] > ticks[0]
+            assert len({b - a for a, b in zip(ticks, ticks[1:])}) == 1
+
+
+@pytest.mark.parametrize("count", [1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 17, 111, 1000])
+def test_mc_chart_tick_labels_match_plotted_games(tmp_path, monkeypatch, count):
+    from PIL import ImageDraw
+
+    labels = []
+    dots = []
+    original_text, original_dot = ImageDraw.ImageDraw.text, ImageDraw.ImageDraw.ellipse
+
+    def capture_label(draw, xy, text, *args, **kwargs):
+        if text.startswith("第") and text.endswith("场"):
+            labels.append((int(text[1:-1]), xy[0]))
+        return original_text(draw, xy, text, *args, **kwargs)
+
+    def capture_dot(draw, box, *args, **kwargs):
+        if kwargs.get("fill") in (chart._ACCENT_INK, chart._GAMES_INK):
+            dots.append((box[0] + box[2]) / 2)
+        return original_dot(draw, box, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", capture_label)
+    monkeypatch.setattr(ImageDraw.ImageDraw, "ellipse", capture_dot)
+    points = tuple((NOW - timedelta(minutes=count-i), 1300+i) for i in range(count))
+    history = mc.History(mc.Results(count, 0, 0, 100), points)
+    report = mc.Report("陆枫", mc.parse_profile(USER), history, NOW)
+    chart.make_mc_image(report, tmp_path / "ticks.png")
+    assert len(labels) <= 5
+    assert labels[0][0] == 1 and labels[-1][0] == count
+    expected = {8: [1, 8], 9: [1, 3, 5, 7, 9], 10: [1, 4, 7, 10], 11: [1, 6, 11]}
+    if count in expected:
+        assert [game for game, _ in labels] == expected[count]
+    if count <= 24:
+        assert len(dots) == count
+        assert all(x == pytest.approx(dots[game-1]) for game, x in labels)
+    gaps = [b[1] - a[1] for a, b in zip(labels, labels[1:])]
+    if gaps:
+        assert max(gaps) - min(gaps) < 1
+        assert min(gaps) > 90
+
+
 def test_partial_trend_keeps_complete_pages_only_in_time_order():
     def respond(path, params):
         if path == "user":

@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.42.3-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.42.4-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -226,7 +226,7 @@
 
 如果 SnowLuma 提示「当前连接未开放」，按提示到对应的「允许的指令」勾选所需的 MC 指令并保存。连接专属规则优先于平台默认权限。升级会识别旧版默认名单，即使勾选顺序不同也能补齐 MC 指令。自定义权限和连接专属配置会保留。排查唤醒时可以临时打开插件调试模式，检查 `[MC 指令]` 日志，详见[平台指令配置](PLATFORM_COMMAND_GUIDE.md#mc-竞技场)。
 
-战绩卡展示累计胜负、平局、胜率、当前 D.P 和竞技排名。本月按北京时间对局开始时间统计，胜率沿用 MC 的胜场除以总场次，平局计入分母。D.P 曲线按时间先后展示本月每场竞技对局的赛后积分。本月没有对局时保留累计战绩和当前 D.P，隐藏曲线。
+战绩卡展示累计胜负、平局、胜率、当前 D.P 和竞技排名。本月按北京时间对局开始时间统计，胜率沿用 MC 的胜场除以总场次，平局计入分母。D.P 曲线按时间先后展示本月每场竞技对局的赛后积分。横轴最多显示 5 个等距刻度，始终标出首场和末场。本月没有对局时保留累计战绩和当前 D.P，隐藏曲线。
 
 月统计和曲线共用对战历史，每页 100 场，最多读取 10 页。遇到缺页、重复或超出上限时，月统计留空并说明原因，曲线只显示已完整读取的本月数据。
 
@@ -543,7 +543,7 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.42.3 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.42.3.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.42.4 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.42.4.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
@@ -591,6 +591,10 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.42.4
+
+- 修复 MC 本月 D.P 走势图横轴刻度间距不均的问题。横轴最多显示 5 个标签，首尾必显。9 场时标出第 1、3、5、7、9 场，10 场时标出第 1、4、7、10 场。
 
 ### v1.42.3
 

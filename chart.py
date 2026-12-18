@@ -330,6 +330,16 @@ def _wrap_card_text(text: str, font, width: int) -> list[str]:
     return lines
 
 
+def _mc_tick_indices(count: int) -> range:
+    """首尾场次必标，在等间隔的前提下最多显示五个刻度。"""
+    if count <= 5:
+        return range(count)
+    # 用能整除首尾跨度的最多区间数，确保每个刻度都对准实际场次。
+    span = count - 1
+    intervals = next(n for n in (4, 3, 2, 1) if span % n == 0)
+    return range(0, count, span // intervals)
+
+
 def make_mc_image(report, out_path: Path) -> Path:
     """MC 竞技场信笺。按对局先后绘制本人赛后 D.P，胜率直接取同一份统计。"""
     from PIL import Image, ImageDraw
@@ -399,10 +409,10 @@ def make_mc_image(report, out_path: Path) -> Path:
                 if i == len(xy)-1 or len(xy) <= 24:
                     r = 7 if i == len(xy)-1 else 4
                     draw.ellipse((x-r, yy-r, x+r, yy+r), fill=_GAMES_INK if r == 7 else _ACCENT_INK)
-            ticks = min(6, len(points))
-            for i in range(ticks):
-                j = round(i*(len(points)-1)/max(1, ticks-1))
-                label(xy[j][0], low+25, f"第{j+1}场", small, _MUTED_INK, "mm")
+            for i in _mc_tick_indices(len(points)):
+                x = xy[i][0]
+                draw.line((x, low, x, low+6), fill=_FRAME_HAIRLINE)
+                label(x, low+25, f"第{i+1}场", small, _MUTED_INK, "mm")
 
         for i, line in enumerate(notes):
             label(pad, bottom+16+i*30, line, small, _GAMES_INK if report.history.note else _MUTED_INK)
