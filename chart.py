@@ -330,14 +330,11 @@ def _wrap_card_text(text: str, font, width: int) -> list[str]:
     return lines
 
 
-def _mc_tick_indices(count: int) -> range:
-    """首尾场次必标，在等间隔的前提下最多显示五个刻度。"""
+def _mc_tick_indices(count: int) -> list[int]:
+    """将四等分位置就近取到真实场次，保留首尾。"""
     if count <= 5:
-        return range(count)
-    # 用能整除首尾跨度的最多区间数，确保每个刻度都对准实际场次。
-    span = count - 1
-    intervals = next(n for n in (4, 3, 2, 1) if span % n == 0)
-    return range(0, count, span // intervals)
+        return list(range(count))
+    return [(i * (count - 1) + 2) // 4 for i in range(5)]
 
 
 def make_mc_image(report, out_path: Path) -> Path:

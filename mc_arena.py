@@ -1,13 +1,18 @@
 """MyCard 竞技场只读接口。所有外部访问经过同一个串行闸门，测试使用 MockTransport。"""
 
 import asyncio
+import hashlib
+import json
+import logging
 import math
+import tempfile
 import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 
 import httpx
 
@@ -18,6 +23,7 @@ CACHE_SECONDS = 300
 GROUP_CAPACITY = 4
 PAGE_SIZE = 100
 MAX_PAGES = 10
+MONTH_CACHE_LIMIT = 128
 
 
 class MCError(Exception):
@@ -45,6 +51,12 @@ class Profile:
     dp: float
     rank: int
     results: Results
+    total: int | None = None
+
+    @property
+    def counters(self):
+        counts = self.results.wins, self.results.losses, self.results.draws
+        return (self.total if self.total is not None else sum(counts), *counts)
 
 
 @dataclass(frozen=True)
@@ -114,7 +126,7 @@ def parse_profile(data):
     rate = _number(rate) if rate is not None else (100 * wins / total if total else None)
     if total < wins + losses or rate is not None and not 0 <= rate <= 100:
         raise ValueError
-    return Profile(dp, rank, Results(wins, losses, draws, rate))
+    return Profile(dp, rank, Results(wins, losses, draws, rate), total)
 
 
 def _start(row):
@@ -140,6 +152,97 @@ def _game(row, name):
     return outcome, _number(row["pta" if name == a else "ptb"])
 
 
+@dataclass(frozen=True, slots=True)
+class _Match:
+    started: datetime
+    identity: str
+    outcome: int
+    dp: float
+
+
+@dataclass(frozen=True)
+class _Month:
+    """只保留完整月数据。按接口顺序从新到旧排列，以便核对新旧分页的交界。"""
+    counters: tuple[int, int, int, int]
+    dp: float
+    history_total: int | None
+    matches: tuple[_Match, ...]
+
+    def merge(self, profile, total, incoming):
+        """仅当新增场数、胜负平和重叠对局全部吻合，才复用未翻到的旧页。"""
+        delta, *changes = (a - b for a, b in zip(profile.counters, self.counters))
+        if not 0 < delta < len(incoming) or min(changes) < 0 or sum(changes) != delta:
+            return None
+        if (total is None) != (self.history_total is None):
+            return None
+        if total is not None and total - self.history_total != delta:
+            return None
+        overlap = len(incoming) - delta
+        if tuple(incoming[delta:]) != self.matches[:overlap]:
+            return None
+        added = incoming[:delta]
+        if _counts(added) != changes:
+            return None
+        old_ids = {m.identity for m in self.matches}
+        if any(m.identity in old_ids for m in added):
+            return None
+        return tuple(added) + self.matches
+
+
+def _counts(matches):
+    counts = [0, 0, 0]
+    for match in matches:
+        counts[match.outcome] += 1
+    return counts
+
+
+def _digest(parts):
+    return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode()).hexdigest()
+
+
+def _read_month(path, month):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data["month"] != month:
+            return None
+        counters = tuple(_count(c) for c in data["counters"])
+        total = data["total"]
+        matches = tuple(
+            _Match(datetime.fromisoformat(start).astimezone(BEIJING), identity,
+                   _count(outcome), _number(dp))
+            for start, identity, outcome, dp in data["matches"]
+        )
+        if (len(counters) != 4 or len(matches) != len({m.identity for m in matches})
+                or any(m.started.strftime("%Y-%m") != month or m.outcome > 2 for m in matches)):
+            return None
+        return _Month(counters, _number(data["dp"]), None if total is None else _count(total), matches)
+    except (OSError, KeyError, TypeError, ValueError, OverflowError):
+        # 缓存损坏、过期或被手动清理不影响正常查询。
+        return None
+
+
+def _write_month(path, month, snapshot):
+    data = {
+        "month": month, "counters": snapshot.counters, "dp": snapshot.dp,
+        "total": snapshot.history_total,
+        "matches": [(m.started.isoformat(), m.identity, m.outcome, m.dp) for m in snapshot.matches],
+    }
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    f = tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8")
+    tmp = Path(f.name)
+    try:
+        with f:
+            json.dump(data, f, separators=(",", ":"))
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    # 此目录只存放插件的可再生缓存。每个账号仅保留一份，避免长期累积。
+    files = sorted(path.parent.glob("v1-" + "[0-9a-f]" * 64 + ".json"),
+                   key=lambda p: p.stat().st_mtime_ns, reverse=True)
+    for old in files[MONTH_CACHE_LIMIT:]:
+        old.unlink(missing_ok=True)
+
+
 def _retry_after(value):
     try:
         return max(0, int(value))
@@ -153,13 +256,15 @@ def _retry_after(value):
 class MCClient:
     """公开查询、本人查询及所有分页均走 _request，绑定与解绑只操作本地数据库。"""
 
-    def __init__(self, *, transport=None, clock=time.monotonic, sleep=asyncio.sleep):
+    def __init__(self, *, transport=None, clock=time.monotonic, sleep=asyncio.sleep, cache_dir=None):
         self._transport = transport
         self._clock = clock
         self._sleep = sleep
         self._lock = asyncio.Lock()
         self._next = self._blocked = 0.0
         self._cache = OrderedDict()
+        self._cache_dir = Path(cache_dir) if cache_dir is not None else None
+        self._months = OrderedDict()
         self._pending = {}
         self._groups = {}
         self._closed = False
@@ -171,6 +276,35 @@ class MCClient:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self._cache.clear()
+        self._months.clear()
+
+    async def _get_month(self, key):
+        if key in self._months:
+            self._months.move_to_end(key)
+            return self._months[key]
+        if self._cache_dir is not None:
+            name, month = key
+            path = self._cache_dir / f"v1-{_digest(name)}.json"
+            snapshot = await asyncio.to_thread(_read_month, path, month)
+            if snapshot is not None:
+                self._remember_month(key, snapshot)
+            return snapshot
+
+    def _remember_month(self, key, snapshot):
+        self._months[key] = snapshot
+        self._months.move_to_end(key)
+        if len(self._months) > MONTH_CACHE_LIMIT:
+            self._months.popitem(last=False)
+
+    async def _save_month(self, key, snapshot):
+        self._remember_month(key, snapshot)
+        if self._cache_dir is not None:
+            name, month = key
+            path = self._cache_dir / f"v1-{_digest(name)}.json"
+            try:
+                await asyncio.to_thread(_write_month, path, month, snapshot)
+            except OSError:
+                logging.getLogger(__name__).warning("MC 对局缓存写入失败，继续使用内存缓存。")
 
     def _check_available(self):
         remaining = self._blocked - self._clock()
@@ -284,19 +418,29 @@ class MCClient:
 
         async def fetch():
             profile = await self._profile(name)
-            points = []
+            cached = await self._get_month(key)
+            matches = []
             note = ""
             monthly = None
             try:
-                monthly = await self._monthly(name, now, points)
+                # 排名受其他玩家影响，单独变化时只更新个人资料。
+                if cached and cached.counters == profile.counters and cached.dp == profile.dp:
+                    matches = cached.matches
+                else:
+                    snapshot = await self._monthly(name, now, matches, profile, cached)
+                    if snapshot is not None:
+                        await self._save_month(key, snapshot)
+                counts = _counts(matches)
+                rate = 100 * counts[0] / len(matches) if matches else None
+                monthly = Results(*counts, rate)
             except MCError as exc:
                 note = f"本月数据未取全。{exc}"
             except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
                 self._blocked = max(self._blocked, self._clock() + 60)
                 note = "历史数据格式异常，暂时无法统计本月战绩喵。"
             # 后续页失败时只展示已完整读取的页，月统计留空。
-            points.sort(key=lambda p: p[0])
-            history = History(monthly, tuple(points), note)
+            points = tuple((m.started, m.dp) for m in sorted(matches, key=lambda m: m.started))
+            history = History(monthly, points, note)
             return Report(name, profile, history, now)
 
         if self._cached(key) is not None or key in self._pending:
@@ -304,10 +448,10 @@ class MCClient:
         async with self._turn(group):
             return await self._shared(key, fetch)
 
-    async def _monthly(self, name, now, points):
+    async def _monthly(self, name, now, matches, profile, cached):
         month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-        counts = [0, 0, 0]
         seen = set()
+        future = False
         total = None
         for page in range(1, MAX_PAGES + 1):
             payload = await self._request("history", username=name, type=1,
@@ -320,29 +464,41 @@ class MCClient:
                 raise MCError("查询期间对局数发生变化，请稍后再查喵。")
             total = size
             older = False
-            page_points = []
+            page_matches = []
             for row in rows:
                 started = _start(row)
                 if started < month:
                     older = True
                     continue
-                identity = (started, row.get("end_time"), row["usernamea"], row["usernameb"])
+                identity = _digest((started.isoformat(), row.get("end_time"),
+                                    row["usernamea"], row["usernameb"]))
                 if identity in seen:
                     raise MCError("历史分页出现重复，请稍后再查喵。")
                 seen.add(identity)
                 if started > now:
+                    future = True
                     continue
                 outcome, dp = _game(row, name)
-                counts[outcome] += 1
-                page_points.append((started, dp))
-            points.extend(page_points)
+                page_matches.append(_Match(started, identity, outcome, dp))
+            if (page == 1 and cached and total is not None and total == cached.history_total
+                    and profile.counters[0] > cached.counters[0]
+                    and tuple(page_matches) == cached.matches[:len(page_matches)]):
+                # 资料已更新而历史仍是旧版本，不能让新计数永久命中旧对局。
+                raise MCError("MC 资料和对局数尚未同步，请稍后再查喵。")
+            matches.extend(page_matches)
             if older or (total is not None and len(seen) >= total):
                 break
             if total is None and len(rows) < PAGE_SIZE:
                 break
             if not rows:
                 raise MCError("历史记录缺页，请稍后再查喵。")
+            if cached and not future:
+                merged = cached.merge(profile, total, matches)
+                if merged is not None:
+                    matches[:] = merged
+                    break
         else:
             raise MCError(f"已达单次 {MAX_PAGES} 页的保护上限喵。")
-        rate = 100 * counts[0] / sum(counts) if sum(counts) else None
-        return Results(*counts, rate)
+        if future:
+            return None
+        return _Month(profile.counters, profile.dp, total, tuple(matches))

@@ -25,12 +25,12 @@ def game(start, name="陆枫", side="a", winner="陆枫", dp=1288.25):
 
 
 class Stub:
-    def __init__(self, callback):
+    def __init__(self, callback, cache_dir=None):
         self.now = 0
         self.calls = []
         self.callback = callback
         self.active = 0
-        self.client = mc.MCClient(transport=httpx.MockTransport(self.handle),
+        self.client = mc.MCClient(transport=httpx.MockTransport(self.handle), cache_dir=cache_dir,
                                   clock=lambda: self.now, sleep=self.sleep)
 
     async def sleep(self, seconds):
@@ -98,8 +98,173 @@ def test_month_pagination_beijing_boundary_dp_side_and_cache(tmp_path):
         with Image.open(path) as image:
             assert image.width >= 800 and image.height >= 650
         stub.now += mc.CACHE_SECONDS + 1
-        await client.report("陆枫", group="one", now=NOW)
-        assert len(stub.calls) == 6
+        refreshed = await client.report("陆枫", group="one", now=NOW)
+        assert refreshed.history == report.history
+        assert [path for _, path, _ in stub.calls] == ["user", "history", "history", "user"]
+    asyncio.run(run())
+
+
+def _season(count):
+    return [game((NOW - timedelta(minutes=400-i)).isoformat(), dp=1000+i,
+                 winner=("陆枫", "对手", "none")[i % 3]) for i in reversed(range(count))]
+
+
+def _season_stub(rows, cache_dir=None):
+    def respond(path, params):
+        if path == "user":
+            return dict(USER, athletic_all=len(rows), athletic_win=sum(r["winner"] == "陆枫" for r in rows),
+                        athletic_lose=sum(r["winner"] == "对手" for r in rows),
+                        athletic_draw=sum(r["winner"] == "none" for r in rows), arena_rank=stub.rank)
+        page = int(params["page"])
+        if page == stub.fail:
+            raise httpx.ReadTimeout("offline")
+        return {"total": len(rows), "data": rows[(page-1)*100:page*100]}
+
+    stub = Stub(respond, cache_dir)
+    stub.rank, stub.fail = 123, None
+    return stub
+
+
+@pytest.mark.parametrize("added, pages", [(0, 0), (1, 1), (3, 1), (101, 2)])
+def test_mc_profile_probe_and_incremental_month_updates(added, pages):
+    async def run():
+        rows = _season(237)
+        stub = _season_stub(rows)
+        old = await stub.client.report("陆枫", group="one", now=NOW)
+        assert len(old.history.points) == 237 and len(stub.calls) == 4
+        rows[:] = _season(237 + added)
+        stub.rank = 77
+        assert await stub.client.report("陆枫", group="two", now=NOW) == old
+        assert len(stub.calls) == 4
+        stub.now += mc.CACHE_SECONDS + 1
+        a, b = await asyncio.gather(*(stub.client.report("陆枫", group=g, now=NOW)
+                                      for g in ("one", "two")))
+        assert a == b and a.profile.rank == 77
+        assert a.history.monthly.cells()[:3] == a.profile.results.cells()[:3]
+        assert [v for _, v in a.history.points] == list(range(1000, 1237+added))
+        assert [path for _, path, _ in stub.calls[4:]] == ["user"] + ["history"] * pages
+        assert not stub.client._pending and not stub.client._groups
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", ["corrected_overlap", "fewer_games", "corrected_winner", "dp_only"])
+def test_mc_corrections_fall_back_to_normal_pagination(change):
+    async def run():
+        rows = _season(237)
+        stub = _season_stub(rows)
+        await stub.client.report("陆枫", group="one", now=NOW)
+        stub.now += mc.CACHE_SECONDS + 1
+        if change == "corrected_overlap":
+            rows[:] = _season(238)
+            rows[50]["pta"] = 1555
+        elif change == "fewer_games":
+            rows.pop()
+        elif change == "corrected_winner":
+            rows[0]["winner"] = "陆枫"
+        else:
+            original = stub.callback
+            stub.callback = lambda path, args: (dict(original(path, args), pt=1456)
+                                                if path == "user" else original(path, args))
+        report = await stub.client.report("陆枫", group="one", now=NOW)
+        assert not report.history.note
+        assert [v for _, v in report.history.points] == [row["pta"] for row in reversed(rows)]
+        assert [path for _, path, _ in stub.calls[4:]] == ["user"] + ["history"] * 3
+    asyncio.run(run())
+
+
+def test_mc_disk_cache_restart_partial_failure_and_recovery(tmp_path):
+    async def run():
+        rows = _season(237)
+        stub = _season_stub(rows, tmp_path)
+        old = await stub.client.report("陆枫", group="one", now=NOW)
+        await stub.client.close()
+        path, = tmp_path.glob("*.json")
+        data = path.read_bytes()
+        assert "陆枫" not in path.name and "对手" not in data.decode()
+        stub = _season_stub(rows, tmp_path)
+        assert await stub.client.report("陆枫", group="two", now=NOW) == old
+        assert [p for _, p, _ in stub.calls] == ["user"]
+        rows[:] = _season(338)
+        stub.fail = 2
+        stub.now += mc.CACHE_SECONDS + 1
+        partial = await stub.client.report("陆枫", group="one", now=NOW)
+        assert partial.history.note and partial.history.monthly is None
+        assert len(partial.history.points) == 100 and path.read_bytes() == data
+        await stub.client.close()
+        stub = _season_stub(rows, tmp_path)
+        recovered = await stub.client.report("陆枫", group="three", now=NOW)
+        assert len(recovered.history.points) == 338 and len(stub.calls) == 3
+        assert path.read_bytes() != data
+        await stub.client.close()
+        path.write_text("corrupt")
+        stub = _season_stub(rows, tmp_path)
+        assert await stub.client.report("陆枫", group="one", now=NOW) == recovered
+        assert len(stub.calls) == 5
+    asyncio.run(run())
+
+
+def test_mc_disk_cache_respects_month_and_falls_back_when_unwritable(tmp_path):
+    async def run():
+        rows = _season(5)
+        stub = _season_stub(rows, tmp_path)
+        await stub.client.report("陆枫", group="one", now=NOW)
+        await stub.client.close()
+        stub = _season_stub(rows, tmp_path)
+        report = await stub.client.report("陆枫", group="two", now=NOW.replace(year=2027, month=1))
+        assert not report.history.points and len(stub.calls) == 2
+        bad_dir = tmp_path / "not_a_dir"
+        bad_dir.write_text("reserved")
+        stub = _season_stub(rows, bad_dir)
+        a = await stub.client.report("陆枫", group="one", now=NOW)
+        stub.now += mc.CACHE_SECONDS + 1
+        b = await stub.client.report("陆枫", group="one", now=NOW)
+        assert not a.history.note and a == b and len(stub.calls) == 3
+        assert bad_dir.read_text() == "reserved"
+    asyncio.run(run())
+
+
+def test_lagging_history_does_not_replace_complete_cache(tmp_path):
+    async def run():
+        rows = _season(237)
+        stub = _season_stub(rows, tmp_path)
+        await stub.client.report("陆枫", group="one", now=NOW)
+        path, = tmp_path.glob("*.json")
+        previous = path.read_bytes()
+        fresh = _season_stub(_season(238))
+        old_response = stub.callback
+        stub.callback = lambda p, args: (fresh.callback(p, args) if p == "user"
+                                         else old_response(p, args))
+        stub.now += mc.CACHE_SECONDS + 1
+        report = await stub.client.report("陆枫", group="one", now=NOW)
+        assert "尚未同步" in report.history.note and report.history.monthly is None
+        assert path.read_bytes() == previous
+        stub.now += 61
+        rows[:] = _season(238)
+        report = await stub.client.report("陆枫", group="one", now=NOW)
+        assert not report.history.note and len(report.history.points) == 238
+        assert path.read_bytes() != previous
+    asyncio.run(run())
+
+
+def test_mc_month_cache_is_bounded_and_uses_exact_names(tmp_path, monkeypatch):
+    monkeypatch.setattr(mc, "MONTH_CACHE_LIMIT", 2)
+    unrelated = tmp_path / "v1-notes.json"
+    unrelated.write_text("keep")
+
+    async def run():
+        def respond(path, params):
+            if path == "user":
+                return USER
+            name = params["username"]
+            return {"total": 1, "data": [game(NOW.isoformat(), name=name, winner=name)]}
+
+        stub = Stub(respond, tmp_path)
+        for name in ("Ice", "ice", "../名字"):
+            await stub.client.report(name, group="one", now=NOW)
+        assert len(stub.calls) == 6 and len(stub.client._months) == 2
+        assert len(list(tmp_path.glob("*.json"))) == 3
+        assert unrelated.read_text() == "keep"
+        assert all(len(p.stem) == 67 for p in tmp_path.glob("*.json") if p != unrelated)
     asyncio.run(run())
 
 
@@ -159,20 +324,22 @@ def test_more_than_100_this_month_includes_all_games_in_trend_and_stats():
     asyncio.run(run())
 
 
-def test_mc_ticks_are_even_and_include_both_endpoints_with_at_most_five_labels():
+def test_mc_ticks_use_nearest_games_and_always_include_both_endpoints():
     assert list(chart._mc_tick_indices(0)) == []
     for count in range(1, mc.PAGE_SIZE * mc.MAX_PAGES + 1):
         ticks = list(chart._mc_tick_indices(count))
-        assert min(count, 2) <= len(ticks) <= 5
+        assert len(ticks) == min(count, 5)
         assert ticks[0] == 0 and ticks[-1] == count - 1
         if count <= 5:
             assert ticks == list(range(count))
         if count > 1:
-            assert ticks[1] > ticks[0]
-            assert len({b - a for a, b in zip(ticks, ticks[1:])}) == 1
+            gaps = [b - a for a, b in zip(ticks, ticks[1:])]
+            assert min(gaps) > 0 and max(gaps) - min(gaps) <= 1
+            assert all(abs(index - i * (count - 1) / (len(ticks) - 1)) <= 0.5
+                       for i, index in enumerate(ticks))
 
 
-@pytest.mark.parametrize("count", [1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 17, 111, 1000])
+@pytest.mark.parametrize("count", [1, 2, 5, 6, 7, 8, 9, 10, 11, 12, 17, 20, 111, 1000])
 def test_mc_chart_tick_labels_match_plotted_games(tmp_path, monkeypatch, count):
     from PIL import ImageDraw
 
@@ -196,9 +363,9 @@ def test_mc_chart_tick_labels_match_plotted_games(tmp_path, monkeypatch, count):
     history = mc.History(mc.Results(count, 0, 0, 100), points)
     report = mc.Report("陆枫", mc.parse_profile(USER), history, NOW)
     chart.make_mc_image(report, tmp_path / "ticks.png")
-    assert len(labels) <= 5
+    assert len(labels) == min(count, 5)
     assert labels[0][0] == 1 and labels[-1][0] == count
-    expected = {8: [1, 8], 9: [1, 3, 5, 7, 9], 10: [1, 4, 7, 10], 11: [1, 6, 11]}
+    expected = {8: [1, 3, 5, 6, 8], 9: [1, 3, 5, 7, 9], 20: [1, 6, 11, 15, 20]}
     if count in expected:
         assert [game for game, _ in labels] == expected[count]
     if count <= 24:
@@ -206,7 +373,7 @@ def test_mc_chart_tick_labels_match_plotted_games(tmp_path, monkeypatch, count):
         assert all(x == pytest.approx(dots[game-1]) for game, x in labels)
     gaps = [b[1] - a[1] for a, b in zip(labels, labels[1:])]
     if gaps:
-        assert max(gaps) - min(gaps) < 1
+        assert max(gaps) - min(gaps) <= (labels[-1][1] - labels[0][1]) / (count-1) + 0.01
         assert min(gaps) > 90
 
 

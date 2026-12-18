@@ -485,7 +485,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.42.4")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.42.5")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -509,7 +509,7 @@ class BattleReportPlugin(Star):
         self._superpre = SuperPrePackages(self.data_dir / "superpre")
         self._migrate_superpre_defaults()
         self._migrate_mc_defaults()
-        self._mc = MCClient()
+        self._mc = MCClient(cache_dir=self.data_dir / "mc_history")
         self._install_platform_permissions()
         self._comparison_webui = None
         self._standalone_frontend = None
