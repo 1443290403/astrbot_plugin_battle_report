@@ -36,7 +36,7 @@ except ImportError:  # 单元测试以顶层模块方式导入 database
     )
     from friendly_audit import friendly_date_projection, friendly_side
 
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 28
 
 _DB_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
@@ -610,6 +610,19 @@ class Database:
                     )
                     if (await cur.fetchone())[0]:
                         await self._migrate_single_mc_binding(cur)
+                if current < 28:
+                    # 旧版把无胜者的条目也算进了场次。保留原始行与分页总数，只重算统计。
+                    await cur.execute(
+                        """UPDATE mc_profiles m
+                           SET athletic_draw=0, athletic_all=athletic_win+athletic_lose,
+                               athletic_wl_ratio=100.0*athletic_win/NULLIF(athletic_win+athletic_lose,0),
+                               month_count=(
+                                   SELECT COUNT(*) FROM mc_player_battles p
+                                   JOIN mc_battles b ON b.battle_key=p.battle_key
+                                   WHERE p.username=m.username AND p.month_start=m.sync_month
+                                     AND b.winner IN (b.usernamea,b.usernameb)
+                               )"""
+                    )
                 if current < SCHEMA_VERSION:
                     await cur.execute("INSERT INTO schema_version (version) VALUES (%s)", (SCHEMA_VERSION,))
 
@@ -1251,7 +1264,8 @@ class Database:
 
     async def get_webui_mc_battles(self, keyword, start, end, offset, limit, *, newest=False):
         """按对局分页。双方共享同一行，仅展示仍有同步关联的对局。"""
-        conditions = ["EXISTS (SELECT 1 FROM mc_player_battles p WHERE p.battle_key=b.battle_key)"]
+        conditions = ["b.winner IN (b.usernamea,b.usernameb)",
+                      "EXISTS (SELECT 1 FROM mc_player_battles p WHERE p.battle_key=b.battle_key)"]
         params = []
         if start is not None:
             conditions.append("b.start_time >= %s AND b.start_time < %s")
@@ -1278,7 +1292,7 @@ class Database:
 
     _MC_MONTH_SQL = """SELECT b.* FROM mc_player_battles p
                        JOIN mc_battles b ON b.battle_key=p.battle_key
-                       WHERE p.username=%s AND p.month_start=%s
+                       WHERE p.username=%s AND p.month_start=%s AND b.winner IN (b.usernamea,b.usernameb)
                        ORDER BY b.start_time DESC,b.end_time DESC,b.battle_key"""
 
     async def get_mc_battles(self, name, month):
@@ -1295,7 +1309,8 @@ class Database:
                     current = await cur.fetchone()
                     if (current["revision"] if current else 0) != revision:
                         raise RuntimeError("MC 资料已由另一请求更新")
-                    values = (profile.dp, profile.rank, *profile.counters, profile.results.rate,
+                    # 兼容旧表的非空字段 athletic_draw，保留零值。
+                    values = (profile.dp, profile.rank, *profile.counters, 0, profile.results.rate,
                               month, history_total, count, needs_refresh, revision + 1, name)
                     if current:
                         await cur.execute(

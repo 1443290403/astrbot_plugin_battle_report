@@ -2020,6 +2020,50 @@ def test_mc_mysql_incremental_sync_both_players_and_reload():
     _with_db(run)
 
 
+def test_mc_v28_recounts_legacy_results_and_reuses_synced_history():
+    from datetime import datetime
+    import httpx
+    import mc_arena as mc
+
+    async def run(db):
+        now = datetime(2026, 12, 20, 18, tzinfo=mc.BEIJING)
+        month = now.date().replace(day=1)
+        await db._execute(
+            """INSERT INTO mc_profiles (username,pt,arena_rank,athletic_all,athletic_win,
+               athletic_lose,athletic_draw,athletic_wl_ratio,sync_month,history_total,month_count,
+               needs_refresh,revision,updated_at) VALUES
+               ('Alpha',1100,9,2,1,0,1,50,%s,2,2,0,1,UTC_TIMESTAMP(6)),
+               ('Beta',1080,8,1,0,0,1,0,%s,1,1,0,1,UTC_TIMESTAMP(6))""", (month, month))
+        await db._execute(
+            """INSERT INTO mc_battles (battle_key,usernamea,usernameb,start_time,end_time,winner,pta,ptb)
+               VALUES ('old','Alpha','Beta','2026-12-03','2026-12-04',NULL,1090,1080),
+                      ('win','Alpha','Gamma','2026-12-05','2026-12-06','Alpha',1100,1090)""")
+        await db._execute(
+            """INSERT INTO mc_player_battles (username,month_start,battle_key)
+               VALUES ('Alpha',%s,'old'),('Alpha',%s,'win'),('Beta',%s,'old')""", (month, month, month))
+        for _ in range(2):
+            await db._execute("UPDATE schema_version SET version=27")
+            await db._init_schema()
+            a, b = await db.get_mc_profile("Alpha"), await db.get_mc_profile("Beta")
+            assert (a["athletic_all"], a["athletic_draw"], a["athletic_wl_ratio"]) == (1, 0, 100)
+            assert (a["month_count"], a["history_total"]) == (1, 2)
+            assert (b["athletic_all"], b["month_count"], b["athletic_wl_ratio"]) == (0, 0, None)
+        assert (await db._query("SELECT COUNT(*) AS n FROM mc_battles"))[0]["n"] == 2
+        assert (await db.get_webui_mc_battles("", None, None, 0, 30))["total"] == 1
+
+        def reply(request):
+            assert request.url.path.endswith("/user")
+            return httpx.Response(200, json=dict(pt=1100, arena_rank=9, athletic_all=2,
+                                                 athletic_win=1, athletic_lose=0, athletic_draw=1))
+        bot = mc.MCClient(db, transport=httpx.MockTransport(reply))
+        report = await bot.report("Alpha", group="one", now=now)
+        assert report.history.monthly == report.profile.results == mc.Results(1, 0)
+        assert [dp for _, dp in report.history.points] == [1100]
+        await bot.close()
+
+    _with_db(run)
+
+
 def test_webui_mc_battles_deduplicates_and_filters_before_paging():
     from datetime import datetime, timedelta
 
@@ -2040,11 +2084,12 @@ def test_webui_mc_battles_deduplicates_and_filters_before_paging():
             ("5", end, "X", "Ice"),
             ("6", start, "ice", "Y"),
             ("7", start, "Ice", "无关联"),
+            ("8", start, "Ice", "无胜方"),
         ):
             await db._execute(
                 """INSERT INTO mc_battles (battle_key,usernamea,usernameb,start_time,end_time,
-                winner,pta,ptb,userscorea,userscoreb) VALUES (%s,%s,%s,%s,%s,NULL,1280,1301,0,NULL)""",
-                (key, a, b, stamp, stamp+timedelta(minutes=10)))
+                winner,pta,ptb,userscorea,userscoreb) VALUES (%s,%s,%s,%s,%s,%s,1280,1301,0,NULL)""",
+                (key, a, b, stamp, stamp+timedelta(minutes=10), None if key == "8" else b))
             if key != "7":
                 month = (stamp+timedelta(hours=8)).date().replace(day=1)
                 for player in (a, b):

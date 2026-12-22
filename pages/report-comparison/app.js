@@ -631,7 +631,6 @@ function mcBattleRow(game) {
   time.dateTime = game.start_time;
   time.append(node('small', game.start_time.slice(11, 19)));
   const score = node('div', `${game.userscorea ?? '—'} : ${game.userscoreb ?? '—'}`, 'mc-score');
-  if (game.winner == null) score.append(node('small', '平局'));
   const seconds = (Date.parse(game.end_time) - Date.parse(game.start_time)) / 1000;
   const duration = node('span', seconds >= 0 ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒` : '—', 'mc-duration');
   duration.title = `结束时间 ${game.end_time.slice(0, 19).replace('T', ' ')}`;

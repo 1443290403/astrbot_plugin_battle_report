@@ -44,9 +44,9 @@ class TestStore:
                            *, needs_refresh=False):
         self.writes.append((len(changed), len(removed)))
         self.profiles[name] = dict(
-            pt=profile.dp, arena_rank=profile.rank, athletic_all=profile.total,
+            pt=profile.dp, arena_rank=profile.rank, athletic_all=profile.results.total,
             athletic_win=profile.results.wins, athletic_lose=profile.results.losses,
-            athletic_draw=profile.results.draws, athletic_wl_ratio=profile.results.rate,
+            athletic_wl_ratio=profile.results.rate,
             sync_month=month, history_total=total, month_count=count, needs_refresh=needs_refresh, revision=revision+1)
         items = self.months.setdefault((name, month), {})
         for key in removed:
@@ -96,9 +96,12 @@ class Stub:
                 self.last_history_end = self.now
 
 
-def test_athletic_profile_uses_official_ratio_and_detects_missing_player():
+def test_athletic_profile_counts_only_wins_and_losses_and_detects_missing_player():
     profile = mc.parse_profile(USER)
-    assert (profile.dp, profile.rank, profile.results.cells()) == (1368, 123, ("63", "36", "1", "63.00%"))
+    assert (profile.dp, profile.rank, profile.results.cells()) == (1368, 123, ("63", "36", "63.64%"))
+    assert profile.counters == (99, 63, 36)
+    assert mc.parse_profile(dict(USER, athletic_draw=0, athletic_all=99)) == profile
+    assert mc.parse_profile(dict(USER, athletic_win=0, athletic_lose=0)).results.cells() == ("0", "0", "—")
     with pytest.raises(mc.MCNotFound):
         mc.parse_profile(dict(pt=1000, arena_rank=0, athletic_win=0, athletic_lose=0))
     with pytest.raises(ValueError):
@@ -126,13 +129,15 @@ def test_month_pagination_beijing_boundary_dp_side_and_cache(tmp_path):
         stub = Stub(respond)
         client = stub.client
         report = await client.report("陆枫", group="one", now=NOW)
-        assert report.history.monthly.cells() == ("1", "1", "1", "33.33%")
-        assert [v for _, v in report.history.points] == [1339.25, 1350, 1368.5]
+        assert report.history.monthly.cells() == ("1", "1", "50.00%")
+        assert [v for _, v in report.history.points] == [1339.25, 1368.5]
         assert report.history.points[0][0].day == 1
         assert len(stub.calls) == 3
         assert await client.report("陆枫", group="two", now=NOW) == report
         assert len(stub.calls) == 3
-        assert "第 123 名" in report.text() and "33.33%" in report.text()
+        assert "第 123 名" in report.text() and "50.00%" in report.text()
+        assert "平" not in report.text() and "北京时间" not in report.text()
+        assert "1350" not in report.text() and stub.db.writes == [(2, 0)]
         path = chart.make_mc_image(report, tmp_path/"mc.png")
         with Image.open(path) as image:
             assert image.width >= 800 and image.height >= 650
@@ -143,9 +148,25 @@ def test_month_pagination_beijing_boundary_dp_side_and_cache(tmp_path):
     asyncio.run(run())
 
 
+def test_undecided_rows_count_only_towards_remote_pagination():
+    async def run():
+        rows = [game((NOW-timedelta(minutes=i)).isoformat(), winner=winner)
+                for i, winner in enumerate((None, "", "none", "draw", "DRAW", "  "))]
+        stub = Stub(lambda path, _: USER if path == "user" else {"total": len(rows), "data": rows})
+        report = await stub.client.report("陆枫", group="one", now=NOW)
+        assert report.history.monthly.cells() == ("0", "0", "—")
+        assert not report.history.points and not report.history.note
+        assert stub.db.writes == [(0, 0)] and len(stub.calls) == 2
+        assert stub.db.profiles["陆枫"]["history_total"] == len(rows)
+        assert stub.db.profiles["陆枫"]["month_count"] == 0
+        # 参赛账号本身可以恰好叫做 draw。
+        assert mc._game(game(NOW.isoformat(), name="draw", winner="draw"), "draw").outcome == 0
+    asyncio.run(run())
+
+
 def _season(count):
     return [game((NOW - timedelta(minutes=400-i)).isoformat(), dp=1000+i,
-                 winner=("陆枫", "对手", "none")[i % 3]) for i in reversed(range(count))]
+                 winner=("对手", "陆枫")[i % 2]) for i in reversed(range(count))]
 
 
 def _season_stub(rows, db=None):
@@ -153,7 +174,7 @@ def _season_stub(rows, db=None):
         if path == "user":
             return dict(USER, athletic_all=len(rows), athletic_win=sum(r["winner"] == "陆枫" for r in rows),
                         athletic_lose=sum(r["winner"] == "对手" for r in rows),
-                        athletic_draw=sum(r["winner"] == "none" for r in rows), arena_rank=stub.rank)
+                        arena_rank=stub.rank)
         page = int(params["page"])
         if page == stub.fail:
             raise httpx.ReadTimeout("offline")
@@ -181,7 +202,7 @@ def test_mc_profile_probe_and_incremental_month_updates(added, pages):
                                       for g in ("one", "two")))
         assert a == b and a.profile.rank == 77
         assert stub.db.writes == [(237, 0), (added, 0)]
-        assert a.history.monthly.cells()[:3] == a.profile.results.cells()[:3]
+        assert a.history.monthly == a.profile.results
         assert [v for _, v in a.history.points] == list(range(1000, 1237+added))
         assert [path for _, path, _ in stub.calls[4:]] == ["user"] + ["history"] * pages
         assert not stub.client._pending and not stub.client._groups
@@ -292,7 +313,7 @@ def test_trend_and_stats_only_use_this_month_on_a_mixed_page():
     async def run():
         stub = Stub(respond)
         report = await stub.client.report("陆枫", group="one", now=NOW)
-        assert report.history.monthly.cells() == ("2", "0", "0", "100.00%")
+        assert report.history.monthly.cells() == ("2", "0", "100.00%")
         assert [dp for _, dp in report.history.points] == [1300, 1350]
         assert "本月 D.P" in report.text() and "1300.00 → 1350.00" in report.text()
         assert "1299" not in report.text() and "1999" not in report.text()
@@ -312,7 +333,7 @@ def test_only_older_games_show_no_trend_but_keep_lifetime_stats(tmp_path):
         stub = Stub(lambda path, _: USER if path == "user" else {
             "total": 500, "data": [game("2026-11-30T15:59:59Z", dp=1299)]})
         report = await stub.client.report("陆枫", group="one", now=NOW)
-        assert report.history.monthly.cells() == ("0", "0", "0", "—")
+        assert report.history.monthly.cells() == ("0", "0", "—")
         assert not report.history.points and not report.history.note
         assert report.profile.results.wins == 63 and report.profile.dp == 1368
         assert "本月暂无" in report.text() and "1299" not in report.text()
@@ -360,10 +381,12 @@ def test_mc_chart_tick_labels_match_plotted_games(tmp_path, monkeypatch, count):
     from PIL import ImageDraw
 
     labels = []
+    texts = []
     dots = []
     original_text, original_dot = ImageDraw.ImageDraw.text, ImageDraw.ImageDraw.ellipse
 
     def capture_label(draw, xy, text, *args, **kwargs):
+        texts.append(text)
         if text.startswith("第") and text.endswith("场"):
             labels.append((int(text[1:-1]), xy[0]))
         return original_text(draw, xy, text, *args, **kwargs)
@@ -376,9 +399,11 @@ def test_mc_chart_tick_labels_match_plotted_games(tmp_path, monkeypatch, count):
     monkeypatch.setattr(ImageDraw.ImageDraw, "text", capture_label)
     monkeypatch.setattr(ImageDraw.ImageDraw, "ellipse", capture_dot)
     points = tuple((NOW - timedelta(minutes=count-i), 1300+i) for i in range(count))
-    history = mc.History(mc.Results(count, 0, 0, 100), points)
+    history = mc.History(mc.Results(count, 0), points)
     report = mc.Report("陆枫", mc.parse_profile(USER), history, NOW)
     chart.make_mc_image(report, tmp_path / "ticks.png")
+    assert {"竞技战绩", "胜场", "负场", "胜率", "本月 D.P 走势", "63.64%"} <= set(texts)
+    assert not any(word in text for text in texts for word in ("平", "北京时间", "赛后积分", "共 ", "已获取"))
     assert len(labels) == min(count, 5)
     assert labels[0][0] == 1 and labels[-1][0] == count
     expected = {8: [1, 3, 5, 6, 8], 9: [1, 3, 5, 7, 9], 20: [1, 6, 11, 15, 20]}
@@ -417,7 +442,7 @@ def test_no_games_and_month_rollover_are_not_fetch_failures(tmp_path):
         stub = Stub(lambda p, args: USER if p == "user" else {"total": 0, "data": []})
         for date in (NOW, NOW.replace(month=11)):
             report = await stub.client.report("陆枫", group="one", now=date)
-            assert report.history.monthly.cells() == ("0", "0", "0", "—")
+            assert report.history.monthly.cells() == ("0", "0", "—")
             assert not report.history.note
             assert chart.make_mc_image(report, tmp_path/"empty.png").is_file()
         assert len(stub.calls) == 4
@@ -566,7 +591,7 @@ def test_no_history_after_not_found_and_negative_cache():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("failure", ["empty", "duplicate", "bad_data", "timeout", "limit", "wrong_player"])
+@pytest.mark.parametrize("failure", ["empty", "duplicate", "bad_data", "timeout", "limit", "wrong_player", "wrong_winner"])
 def test_incomplete_history_never_presents_partial_month_as_complete(failure, monkeypatch):
     def respond(path, params):
         if path == "user":
@@ -577,6 +602,8 @@ def test_incomplete_history_never_presents_partial_month_as_complete(failure, mo
             raise httpx.ReadTimeout("test")
         if failure == "bad_data":
             return {"data": "not a list"}
+        if failure == "wrong_winner":
+            return {"total": 222, "data": [game(NOW.isoformat(), winner="else")]}
         if failure == "wrong_player":
             return {"total": 222, "data": [game(NOW.isoformat(), name="else")]}
         return {"total": 222, "data": []}

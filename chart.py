@@ -347,10 +347,10 @@ def make_mc_image(report, out_path: Path) -> Path:
     names = _wrap_card_text(report.name, title, 560)
     top = 204 + 60 * (len(names) - 1)
     points = report.history.points
-    note = report.history.note or ("本月按北京时间统计，平局计入总场次。" if points else "本月暂无竞技场对局记录。")
-    notes = _wrap_card_text(note, small, width - pad * 2)
+    note = report.history.note or ("" if points else "本月暂无竞技场对局记录。")
+    notes = _wrap_card_text(note, small, width - pad * 2) if note else []
     bottom = top + 185 + (360 if points else 0)
-    height = bottom + len(notes) * 30 + 78
+    height = bottom + len(notes) * 30 + 50
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with Image.new("RGB", (width, height), _LETTER_PAPER) as image:
@@ -366,26 +366,25 @@ def make_mc_image(report, out_path: Path) -> Path:
         label(width-pad, 62, f"排行  ·  {report.rank}", body, _GAMES_INK, "rm")
         for i, line in enumerate(names):
             label(pad, 123 + 60*i, line, title)
-        label(pad, top-30, f"{report.as_of:%Y 年 %m 月}    ·    北京时间", small, _MUTED_INK)
+        label(pad, top-30, f"{report.as_of:%Y-%m-%d %H:%M}", small, _MUTED_INK)
         label(width-pad, 123, f"{report.profile.dp:g}", _load_font(54, True), _ACCENT_INK, "rm", 190)
         label(width-pad, 172, "当前 D.P", small, _MUTED_INK, "rm")
 
-        xs = [pad + (width - 2*pad) * (i + 0.5)/5 for i in range(5)]
-        for i, cells in enumerate([("竞技战绩", "胜场", "负场", "平场", "胜率"), *report.rows]):
+        headers = ("竞技战绩", "胜场", "负场", "胜率")
+        cell_width = (width - 2 * pad) / len(headers)
+        for i, cells in enumerate([headers, *report.rows]):
             y = top + i*60
             draw.rectangle((pad, y, width-pad, y+60), fill=(_SUMMARY_HEAD, _TABLE_PAPER, _ROW_STRIPE)[i])
             draw.line((pad, y, width-pad, y), fill=_BORDER if i == 0 else _ROW_LINE)
             for col, text in enumerate(cells):
                 font = body if i == 0 or col == 0 else value
-                color = _ACCENT_INK if col == 4 else (_MUTED_INK if i == 0 else _INK)
-                label(xs[col], y+30, text, font, color, "mm", 155)
+                color = _ACCENT_INK if col == len(headers)-1 else (_MUTED_INK if i == 0 else _INK)
+                label(pad + (col + 0.5) * cell_width, y+30, text, font, color, "mm", cell_width-16)
         draw.line((pad, top+180, width-pad, top+180), fill=_BORDER)
 
         if points:
             y = top + 231
             label(pad, y, "本月 D.P 走势", head, _ACCENT_INK)
-            count = "已获取" if report.history.monthly is None else "共"
-            label(width-pad, y, f"{count} {len(points)} 场  ·  赛后积分", small, _MUTED_INK, "rm")
             left, right, high, low = pad+90, width-pad-30, y+48, y+260
             values = [v for _, v in points]
             scale = max(5, 5 * ceil((max(values) - min(values))/15))
@@ -413,7 +412,6 @@ def make_mc_image(report, out_path: Path) -> Path:
 
         for i, line in enumerate(notes):
             label(pad, bottom+16+i*30, line, small, _GAMES_INK if report.history.note else _MUTED_INK)
-        label(width-pad, height-44, f"数据时间  {report.as_of:%Y-%m-%d %H:%M}", small, _MUTED_INK, "rm")
         image.save(out_path)
     return out_path.resolve()
 

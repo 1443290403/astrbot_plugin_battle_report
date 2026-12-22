@@ -1,6 +1,6 @@
 # 战队对战战报插件 —— 需求文档（REQUIREMENTS.md）
 
-> 对应版本：`1.45.2`｜数据库 `SCHEMA_VERSION = 27`｜每人每队一个 MC ID
+> 对应版本：`1.45.3`｜数据库 `SCHEMA_VERSION = 28`｜每人每队一个 MC ID
 > 代码基准：本目录（`battle-report/`）当前工作区
 
 ---
@@ -159,7 +159,7 @@ main.py                    命令入口 / 权限 / 平台消息收发 / 编排
 | **player_ids** | `id`, `home_team`, `player_name`, `user_id`, `created_at` | 参赛ID池 + 绑定。`user_id` NULL = 未绑定。`UNIQUE(home_team, player_name)` |
 | **settlements** | `id`, `home_team`, `month`, `player_name`, `rank_no`, `total_points`, `bonus`, `created_at` | 月度结算结果（见 §5-M14）。`month` 为 `'YYYY-MM'`；`player_name` 是**解析后的展示名**（M-03 口径，与 `get_player_ranking` 的 `player` 同源）；`UNIQUE(home_team, month, player_name)` 让重结算可以直接覆盖 |
 | **cloud_battle_reports** | `cloud_id` BIGINT UNSIGNED 主键、`team_a/team_b`、`match_time/publish_date`、`winner_site/loser_site`、`publisher`、`query_team`、`source_url`、`body`、`parsed_json`、`content_hash`、`created_at/last_seen_at` | 网站 ID 全局唯一；独立归档云端原文及解析快照，重复 ID 更新，不进入本地 matches/duels 或统计 |
-| **mc_profiles** | `username` 主键 | 最近成功同步的 D.P、排名、累计场次、胜负平、胜率、同步月份、月场次、历史总数、待复查标志、版本和更新时间 |
+| **mc_profiles** | `username` 主键 | 最近成功同步的 D.P、排名、累计场次、胜负、胜率、同步月份、月场次、历史总数、待复查标志、版本和更新时间 |
 | **mc_battles** | `battle_key` 主键，`(usernamea,usernameb,end_time)` 唯一键 | 双方原始账号、UTC 开始及结束时间（微秒）、胜者、双方比分和赛后 D.P，时间索引 `idx_mc_time(start_time,end_time)` |
 | **mc_player_battles** | `(username,month_start,battle_key)` 主键 | 个人已同步月度范围，外键关联公开对局。按北京时间对局开始月份归档 |
 | **mc_bindings** | `(home_team, owner_id)` 主键 | 每人每队一个当前 MC ID，ID 与用户标识保留大小写。不同用户可独立绑定同一 MC ID |
@@ -196,6 +196,7 @@ main.py                    命令入口 / 权限 / 平台消息收发 / 编排
 | v25 | 幂等创建 mc_profiles、mc_battles、mc_player_battles，不改动 mc_bindings 或战报。旧 JSON 无完整主键，保留文件但不再读写，首次查询按账号同步本月 |
 | v26 | 为 mc_battles 增加 idx_mc_time，先验证索引是否已存在，可重放，不更改对局、同步进度或绑定 |
 | v27 | 检测旧主键是否包含 mc_id。每个战队、用户按 created_at 降序选最新绑定，同秒选 mc_id 二进制排序最后一项。先备份其余旧行至 mc_bindings_v26_extra，再移除已备份行并收紧主键。重放不恢复已解绑或被替换的旧 ID |
+| v28 | 根据已有胜负场数重算 MC 累计场次和胜率，按已同步月份有胜者的对局重算月场次。保留原始行和上游分页总数，旧表的 athletic_draw 字段固定写 0。可重复执行，无需联网 |
 
 > ⚠️ **写迁移的坑**（已在 v14 踩过）：MySQL 不允许 `UPDATE duels` 的子查询里直接 `SELECT FROM duels`（错误 1093）。必须把子查询包成派生表 `(…) r1` 强制物化，否则 `initialize()` 抛异常 → 全插件报"数据库未连接"。
 >
@@ -624,18 +625,19 @@ v1.31.1：设置管理员成功后同步密码账号；DB就绪后用`get_team_a
 - `/MC` 和 `/我的MC` 命中缓存时直接返回结果，队列满或限流仍提示原因。普通查询进度提示统一为“正在查询 MC 竞技场，请稍候喵。”
 - 每人每队最多绑定一个账号。`single_name` 保留大小写和内部空格，长度 1 至 64 个可见字符。使用 `bind_mc_id` 单条原子写入，依靠 `(home_team, owner_id)` 主键限制并发。新绑定返回成功，重复提交同名不改时间，换名直接切换并刷新绑定时间，无需先解绑。解绑要求战队、本人和当前 MC ID 同时匹配。切换和解绑均不改竞技资料、对局或参赛 ID。
 - `/我的MC` 仅查询当前账号，兼容旧参数 1，其他页码提示正确用法。查不到账号时仍保留绑定。公开查询无需绑定。
-- 参照 [MyCard 服务端](https://github.com/mycard/ygopro-arena-revive/blob/aef690fdd42cff1b04570a15a7c43c0805395b01/src/app.service.ts#L1484-L1610) 与 [官方战绩页](https://github.com/mycard/ygopro-arena-web/blob/301f9b722a1fc670c20d894e9e7521bd908575e4/src/components/Profile.vue#L22-L49)。`user` 使用 `pt`、`arena_rank` 和 `athletic_*`。累计胜率优先取百分数 `athletic_wl_ratio`。竞技记录为空、无排名且仅有默认 1000 分时提示未查到。
-- `history` 取 `type=1&page_num=100&page=N`，按 `start_time` 倒序读取 `data` 到上月或 `total`。对局开始时间转北京时间，`winner` 与双方名字匹配，平局计入胜率分母。按本人在 A 或 B 侧取 `pta` 或 `ptb` 赛后分。月统计和 D.P 走势仅使用北京时间本月 1 日零点至查询时刻的同一批对局。每页解析成功后合并本月数据，按开始时间正序绘图。横轴按场次等距排列，单场居中，5 场以内逐场标注。超过 5 场时，`_mc_tick_indices` 保留首尾，取最靠近四等分位置的实际场次，中点恰在两场之间时向后取。共 5 个标签，相邻间隔最多相差 1 场，20 场时显示 1、6、11、15、20。刻度和标签复用对应数据点的横坐标，不改变曲线取数。遇到上月或更早记录后不再请求下一页，不为画图增加请求。本月无对局时隐藏曲线，保留累计数据。满 10 页仍未覆盖全月、缺页、重复、数据异常或限流时月值留空，不从未提交的对局生成走势，提示未同步原因。图片失败回退文字，列出本月最近最多 8 场的 D.P。
-- v1.43.0 仅保留按 MC ID 原文及北京时间年月区分的 5 分钟查询结果缓存。缓存未命中时先查 `user`，与 MySQL 中最后一次成功同步的 `athletic_all`、`athletic_win`、`athletic_lose`、`athletic_draw` 比较。计数相同时只更新资料，排名、D.P 单独变化不拉历史。跨到新月且没有新增对局时当月从零开始。若历史修订未改变计数，基础资料无法识别。依据 [MC 竞技场记录和计数事务](https://github.com/mycard/ygopro-arena-revive/blob/aef690fdd42cff1b04570a15a7c43c0805395b01/src/app.service.ts#L823-L860)。
+- 参照 [MyCard 服务端](https://github.com/mycard/ygopro-arena-revive/blob/aef690fdd42cff1b04570a15a7c43c0805395b01/src/app.service.ts#L1484-L1610) 与 [官方战绩页](https://github.com/mycard/ygopro-arena-web/blob/301f9b722a1fc670c20d894e9e7521bd908575e4/src/components/Profile.vue#L22-L49)。`user` 使用 `pt`、`arena_rank` 和 `athletic_*`。累计和本月胜率都按胜场 ÷（胜场 + 负场）计算，零场显示「—」。竞技记录为空、无排名且仅有默认 1000 分时提示未查到。
+- MC 战绩图表格仅显示统计周期、胜场、负场和胜率，文字回退使用同一份统计。顶部只显示一次数据时间，移除时区、平局和赛后积分说明。保留无对局和同步失败提示。
+- `history` 取 `type=1&page_num=100&page=N`，按 `start_time` 倒序读取 `data` 到上月或 `total`。对局开始时间转北京时间，`winner` 先与双方名字匹配。无胜者的条目只计入上游分页进度，跳过入库、统计和绘图。胜者姓名异常时按格式错误处理。按本人在 A 或 B 侧取 `pta` 或 `ptb` 赛后分。月统计和 D.P 走势仅使用北京时间本月 1 日零点至查询时刻的同一批对局。每页解析成功后合并本月数据，按开始时间正序绘图。横轴按场次等距排列，单场居中，5 场以内逐场标注。超过 5 场时，`_mc_tick_indices` 保留首尾，取最靠近四等分位置的实际场次，中点恰在两场之间时向后取。共 5 个标签，相邻间隔最多相差 1 场，20 场时显示 1、6、11、15、20。刻度和标签复用对应数据点的横坐标，不改变曲线取数。遇到上月或更早记录后不再请求下一页，不为画图增加请求。本月无对局时隐藏曲线，保留累计数据。满 10 页仍未覆盖全月、缺页、重复、数据异常或限流时月值留空，不从未提交的对局生成走势，提示未同步原因。图片失败回退文字，列出本月最近最多 8 场的 D.P。
+- v1.43.0 仅保留按 MC ID 原文及北京时间年月区分的 5 分钟查询结果缓存。缓存未命中时先查 `user`，与 MySQL 中最后一次成功同步的 `athletic_win`、`athletic_lose` 和两者之和比较。计数相同时只更新资料，排名、D.P 单独变化不拉历史。跨到新月且没有新增对局时当月从零开始。若历史修订未改变计数，基础资料无法识别。依据 [MC 竞技场记录和计数事务](https://github.com/mycard/ygopro-arena-revive/blob/aef690fdd42cff1b04570a15a7c43c0805395b01/src/app.service.ts#L823-L860)。
 - [MC 对局表](https://github.com/mycard/ygopro-arena-revive/blob/aef690fdd42cff1b04570a15a7c43c0805395b01/src/entities/mycard/BattleHistory.ts) 没有独立的数字 ID。按 `usernamea`、`usernameb` 和 `end_time` 构成唯一键，保留大小写及先后顺序，时间统一到同一时区。此三项的 SHA-256 十六进制摘要作为本地关联键。不得使用积分、比分、胜者或开始时间代替主键。缺失主键字段时不提交。
-- 首次查询按需同步本月。计数变化时倒序读取 `history`，核对新增场数、胜负平增量、历史总数增量和新旧分页的重叠记录。一致时提前停止翻页，无法衔接则继续查至月初或上限。重复场次、计数滞后、缺页或失败不推进数据库同步进度。查询期间出现晚于查询时刻的对局时标记待复查，下次缓存未命中时重新核对。
-- 所有外部请求结束后再获取账号级写锁并检查资料版本。资料、变更对局和本人月度关联由同一事务写入并回读当月记录，提交成功后按时间正序计算胜负平与 D.P 趋势。重放不重复计数，同一场被双方查询时各自读取 A 或 B 方赛后积分。更正范围只调整本人当月关联，不清除对手和过往月份的记录。解绑只改 `mc_bindings`。
+- 首次查询按需同步本月。计数变化时倒序读取 `history`，核对新增场数、胜负增量、历史总数增量和新旧分页的重叠记录。一致时提前停止翻页，无法衔接则继续查至月初或上限。重复场次、计数滞后、缺页或失败不推进数据库同步进度。查询期间出现晚于查询时刻的对局时标记待复查，下次缓存未命中时重新核对。
+- 所有外部请求结束后再获取账号级写锁并检查资料版本。资料、变更对局和本人月度关联由同一事务写入并回读当月记录，提交成功后按时间正序计算胜负与 D.P 趋势。重放不重复计数，同一场被双方查询时各自读取 A 或 B 方赛后积分。更正范围只调整本人当月关联，不清除对手和过往月份的记录。解绑只改 `mc_bindings`。
 - 仅战绩查询按平台、连接、群标识独立排队，单群最多 8 个任务，含 1 个执行中和 7 个等待。每个插件实例同时最多发出 1 个 MC HTTP 请求。所有群、账号和分页共用历史请求锁，前一次 `history` 完成至下一次 `history` 发起至少间隔 3 秒。`user` 没有固定间隔，也不重置历史请求的计时。等待历史间隔时不占用 HTTP 请求锁，实际发送前再次检查全局暂停状态。相同账号共享在途请求、资料和按月区分的查询结果。成功和未找到均缓存 300 秒，不缓存同步失败的结果。只读固定官方端点，禁止自动重试和跟随重定向。403、429 及带 Retry-After 的 503 全局暂停至少 900 秒，按更长的服务端要求等待。超时等异常暂停 60 秒。成品缓存和节流状态仅在本插件实例有效，基础信息和对局在 MySQL 中持久保存。开发及回归只用本地模拟响应验证并发行为，禁止对官网压测。
 
 **WebUI 的 MC 对局（F-57）**
 
 - 「MC 对局」默认隐藏，仅在服务端返回 `role=master` 时显示。页面复用 AstrBot Pages 和独立站的身份验证。切换页面或退出时清空列表并丢弃迟到响应，退出时同时清空筛选。独立站的战队密码或 QQ 码登录即使伪造角色也无法访问。
-- `GET comparison/management/mc-battles` 先执行 `require_master`，再检查数据库和查询参数，响应设置 `Cache-Control: no-store`。读取已入库且至少有一条个人关联的唯一对局，跳过已移除所有关联的更正记录。只返回比赛字段，不暴露关联账号、QQ 或内部键，不请求 MC 服务。
+- `GET comparison/management/mc-battles` 先执行 `require_master`，再检查数据库和查询参数，响应设置 `Cache-Control: no-store`。读取已入库、胜者为对局一方且至少有一条个人关联的唯一对局，跳过已移除所有关联的更正记录。只返回比赛字段，不暴露关联账号、QQ 或内部键，不请求 MC 服务。
 - `keyword` 按双方 MC ID 区分大小写进行字面子串匹配，`month` 可选，按北京时间开始月份换算为 UTC 左闭右开区间。先筛选再计数与分页，`offset` 从 0 开始，`limit` 默认 30，最大 100。按开始时间、结束时间、唯一键稳定排序，`order` 可选 asc（默认）或 desc。双方赛后 D.P、比分和胜方分别读取，缺失比分和 0 分区分显示。
 
 
@@ -1652,7 +1654,7 @@ v1.19.3 验证：**684 项通过、1 项跳过**。覆盖真实排表/记录/轮
 
 ## 13. 运维与版本
 
-- **版本号有三处，必须同步改**：`metadata.yaml` 的 `version`、`main.py` 的 `@register(..., "1.45.2")`、`README.md` 第 3 行的版本徽章（实际漏改的就是这一处）
+- **版本号有三处，必须同步改**：`metadata.yaml` 的 `version`、`main.py` 的 `@register(..., "1.45.3")`、`README.md` 第 3 行的版本徽章（实际漏改的就是这一处）
 - **部署**：插件目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`，管理面板启用（`requirements.txt` 自动装 `aiomysql`、`Pillow`）
 - **启动即迁移**：`initialize()` 建库建表 + 跑 `_init_schema` 迁移；迁移异常会导致全插件"数据库未连接"
 - **凭据**：MySQL 密码存于 `data/config/astrbot_plugin_battle_report_config.json`；本仓库是公开仓库，勿把生产凭据写入代码或提交

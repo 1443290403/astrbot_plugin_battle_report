@@ -34,11 +34,17 @@ class MCNotFound(MCError):
 class Results:
     wins: int
     losses: int
-    draws: int
-    rate: float | None
+
+    @property
+    def total(self):
+        return self.wins + self.losses
+
+    @property
+    def rate(self):
+        return 100 * self.wins / self.total if self.total else None
 
     def cells(self):
-        return (str(self.wins), str(self.losses), str(self.draws),
+        return (str(self.wins), str(self.losses),
                 "—" if self.rate is None else f"{self.rate:.2f}%")
 
 
@@ -47,12 +53,10 @@ class Profile:
     dp: float
     rank: int
     results: Results
-    total: int | None = None
 
     @property
     def counters(self):
-        counts = self.results.wins, self.results.losses, self.results.draws
-        return (self.total if self.total is not None else sum(counts), *counts)
+        return self.results.total, self.results.wins, self.results.losses
 
 
 @dataclass(frozen=True)
@@ -76,13 +80,13 @@ class Report:
     @property
     def rows(self):
         return [("累计", *self.profile.results.cells()),
-                ("本月", *(self.history.monthly.cells() if self.history.monthly else ("—",) * 4))]
+                ("本月", *(self.history.monthly.cells() if self.history.monthly else ("—",) * 3))]
 
     def text(self):
         lines = [f"MC 竞技场 · {self.name}", f"D.P {self.profile.dp:g}  |  排行 {self.rank}",
-                 f"{self.as_of:%Y-%m-%d %H:%M} 北京时间"]
-        for period, wins, losses, draws, rate in self.rows:
-            lines.append(f"{period}  {wins} 胜  {losses} 负  {draws} 平  胜率 {rate}")
+                 f"{self.as_of:%Y-%m-%d %H:%M}"]
+        for period, wins, losses, rate in self.rows:
+            lines.append(f"{period}  {wins} 胜  {losses} 负  胜率 {rate}")
         if self.history.note:
             lines.append(self.history.note)
         pts = self.history.points[-8:]
@@ -114,15 +118,12 @@ def parse_profile(data):
     dp = _number(data["pt"])
     rank = _count(data["arena_rank"])
     wins, losses = _count(data["athletic_win"]), _count(data["athletic_lose"])
-    draws = _count(data.get("athletic_draw", 0))
-    total = _count(data.get("athletic_all", wins + losses + draws))
-    if not rank and not total and not wins and not losses and dp == 1000:
-        raise MCNotFound("没查到这个 MC ID，请核对名字和大小写喵。")
-    rate = data.get("athletic_wl_ratio")
-    rate = _number(rate) if rate is not None else (100 * wins / total if total else None)
-    if total < wins + losses or rate is not None and not 0 <= rate <= 100:
+    results = Results(wins, losses)
+    if _count(data.get("athletic_all", results.total)) < results.total:
         raise ValueError
-    return Profile(dp, rank, Results(wins, losses, draws, rate), total)
+    if not rank and not results.total and dp == 1000:
+        raise MCNotFound("没查到这个 MC ID，请核对名字和大小写喵。")
+    return Profile(dp, rank, results)
 
 
 def _timestamp(value):
@@ -145,7 +146,7 @@ class _Match:
     values: tuple
 
 
-def _game(row, name):
+def _game(row, name) -> _Match | None:
     a, b = row["usernamea"], row["usernameb"]
     if (not all(isinstance(x, str) and 0 < len(x) <= 100 for x in (a, b))
             or name not in (a, b) or row.get("type", "athletic") not in ("athletic", "1", 1)):
@@ -153,9 +154,9 @@ def _game(row, name):
     winner = row["winner"]
     if winner in (a, b):
         outcome = 0 if winner == name else 1
-    elif winner in ("none", "draw", "", None):
-        outcome = 2
-        winner = None
+    elif winner is None or (isinstance(winner, str) and winner.strip().lower() in ("none", "draw", "")):
+        # 未决出胜者的条目仅占用上游分页位置，不写入本地对局。
+        return None
     else:
         raise ValueError
     started, ended = _timestamp(row["start_time"]), _timestamp(row["end_time"])
@@ -172,13 +173,13 @@ def _game(row, name):
 @dataclass(frozen=True)
 class _Month:
     """本次同步读取的完整月记录，按对局开始时间倒序排列。"""
-    counters: tuple[int, int, int, int]
+    counters: tuple[int, int, int]
     history_total: int | None
     matches: tuple[_Match, ...]
     needs_refresh: bool = False
 
     def merge(self, profile, total, incoming):
-        """仅当新增场数、胜负平和重叠对局全部吻合，才复用未翻到的旧页。"""
+        """仅当新增场数、胜负和重叠对局全部吻合，才复用未翻到的旧页。"""
         delta, *changes = (a - b for a, b in zip(profile.counters, self.counters))
         if not 0 < delta < len(incoming) or min(changes) < 0 or sum(changes) != delta:
             return None
@@ -199,7 +200,7 @@ class _Month:
 
 
 def _counts(matches):
-    counts = [0, 0, 0]
+    counts = [0, 0]
     for match in matches:
         counts[match.outcome] += 1
     return counts
@@ -399,9 +400,7 @@ class MCClient:
             rows = await self._db.sync_mc_data(
                 name, month, profile, revision, total, count, changed, removed, needs_refresh=needs_refresh)
             games = [_game(row, name) for row in reversed(rows)]
-            counts = _counts(games)
-            rate = 100 * counts[0] / len(games) if games else None
-            history = History(Results(*counts, rate), tuple((m.started, m.dp) for m in games))
+            history = History(Results(*_counts(games)), tuple((m.started, m.dp) for m in games))
             return Report(name, profile, history, now)
 
         if self._cached(key) is not None or key in self._pending:
@@ -413,6 +412,7 @@ class MCClient:
         matches = []
         month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         seen = set()
+        rows_read = 0
         future = False
         total = None
         for page in range(1, MAX_PAGES + 1):
@@ -425,6 +425,7 @@ class MCClient:
             if page > 1 and total != size:
                 raise MCError("查询期间对局数发生变化，请稍后再查喵。")
             total = size
+            rows_read += len(rows)
             older = False
             page_matches = []
             for row in rows:
@@ -433,6 +434,8 @@ class MCClient:
                     older = True
                     continue
                 match = _game(row, name)
+                if match is None:
+                    continue
                 if match.identity in seen:
                     raise MCError("历史分页出现重复，请稍后再查喵。")
                 seen.add(match.identity)
@@ -447,7 +450,7 @@ class MCClient:
                 # 资料已更新而历史仍是旧版本，不能让新计数永久命中旧对局。
                 raise MCError("MC 资料和对局数尚未同步，请稍后再查喵。")
             matches.extend(page_matches)
-            if older or (total is not None and len(seen) >= total):
+            if older or (total is not None and rows_read >= total):
                 break
             if total is None and len(rows) < PAGE_SIZE:
                 break
