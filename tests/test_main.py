@@ -566,6 +566,7 @@ def test_automatic_and_manual_scores_share_a_draft_when_history_lags(plugin_modu
 @pytest.fixture
 def callback_setup(plugin_module, tmp_path):
     obj = plugin(plugin_module, tmp_path)
+    obj.db.get_official_identity = AsyncMock(return_value=None)
     obj._get_onebot_call_all().clock = lambda: 0
     obj._get_waiting_queues().clock = lambda: 0
     source = SimpleNamespace(appid='app-A', meta=lambda: SimpleNamespace(name='qq_official', id='official-A'),
@@ -590,6 +591,136 @@ def callback_setup(plugin_module, tmp_path):
     return obj, source, bot, row, payload
 
 
+@pytest.mark.parametrize('stamp', [1797912306, '1797912306000', '2026-12-22T04:05:06Z'])
+def test_callback_uses_clicker_card_and_qq_timestamp_before_ack_and_lookup(callback_setup, stamp):
+    obj, source, bot, _, payload = callback_setup
+    obj.db.get_official_identity.return_value = dict(qq_id='54321', name='角色ID')
+    service = obj._get_onebot_call_all()
+    now = [1797912308]
+    service.clock = lambda: now[0]
+    async def call(action, **kwargs):
+        if action == 'get_login_info':
+            return {'user_id': 90001}
+        if action == 'get_group_member_info':
+            now[0] += 1
+            return dict(status='ok', retcode=0, data=dict(
+                user_id=54321, group_id=100001, card='KC-红莲', nickname='QQ昵称'))
+        return {'message_id': 77}
+    bot.call_action.side_effect = call
+
+    async def run():
+        click = payload()
+        click['timestamp'] = stamp
+        click['data']['resolved']['user_id'] = '88888'
+        await source.client.on_interaction_create(click)
+        obj.db.get_official_identity.assert_awaited_once_with('app-A', 'member-openid')
+        bot.call_action.assert_any_await('get_group_member_info', self_id=90001, group_id=100001,
+                                         user_id=54321, no_cache=True)
+        message = bot.call_action.await_args.kwargs['message']
+        assert [part['type'] for part in message] == ['at', 'text']
+        text = message[1]['data']['text']
+        assert '请求人：KC-红莲\n点击时间：2026-12-22 12:05:06' in text
+        assert not any(value in text for value in ('角色ID', 'QQ昵称', '54321', 'member-openid'))
+        assert service.remaining(('snow-A','90001','100001')) == 1800
+        await source.client.on_interaction_create(click)
+        await source.client.on_interaction_create(payload('cooldown'))
+        assert obj.db.get_official_identity.await_count == 1
+        assert [c.args[0] for c in bot.call_action.await_args_list] == [
+            'get_login_info','get_group_member_info','send_group_msg','get_login_info','send_group_msg']
+        assert '冷却中' in bot.call_action.await_args.kwargs['message'][0]['data']['text']
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('api_type', ['legacy', 'service', 'official_member'])
+def test_callback_official_plus_fallback_for_unbound_clicker(callback_setup, api_type):
+    obj, source, bot, _, payload = callback_setup
+    direct = api_type == 'official_member'
+    api = SimpleNamespace(resolve_qq=AsyncMock(return_value=None if direct else '12345'),
+                          get_group_member=AsyncMock(return_value={'ok': True, 'data': {'member_nickname': '名片'}}))
+    if api_type == 'legacy':
+        obj.context.get_registered_star = Mock(return_value=SimpleNamespace(
+            activated=True, star_cls=SimpleNamespace(public_api=api)))
+    else:
+        obj.context.service = SimpleNamespace(require=AsyncMock(return_value=api))
+    async def call(action, **kwargs):
+        if action == 'get_login_info':
+            return {'user_id': 90001}
+        if action == 'get_group_member_info':
+            return {'user_id': 12345, 'card': ' ', 'nickname': 'QQ昵称'}
+        return {'message_id': 77}
+    bot.call_action.side_effect = call
+    asyncio.run(source.client.on_interaction_create(payload()))
+    api.resolve_qq.assert_awaited_once_with('app-A', 'member-openid')
+    text = bot.call_action.await_args.kwargs['message'][1]['data']['text']
+    if direct:
+        api.get_group_member.assert_awaited_once_with('app-A', 'group-openid', 'member-openid')
+        assert '请求人：名片' in text
+    else:
+        api.get_group_member.assert_not_awaited()
+        assert '请求人：QQ昵称' in text
+
+
+@pytest.mark.parametrize('failure', ['timeout', 'wrong_user', 'wrong_group', 'denied'])
+def test_callback_falls_back_to_same_room_nickname_and_time_before_ack(callback_setup, failure):
+    obj, source, bot, _, payload = callback_setup
+    obj.db.get_official_identity.return_value = dict(qq_id='54321', name='角色')
+    service = obj._get_onebot_call_all()
+    async def ack(**kwargs):
+        service.clock = lambda: 20
+        return {}
+    source.client.api.on_interaction_result.side_effect = ack
+    async def call(action, **kwargs):
+        if action == 'get_login_info':
+            return {'user_id': 90001}
+        if action == 'get_group_member_info':
+            if failure == 'timeout':
+                raise TimeoutError()
+            return dict(user_id=99999 if failure == 'wrong_user' else 54321,
+                        group_id=12345 if failure == 'wrong_group' else 100001,
+                        retcode=1 if failure == 'denied' else 0, card='别人的群名片')
+        return {'message_id': 77}
+    bot.call_action.side_effect = call
+    async def run():
+        queues = obj._get_waiting_queues()
+        queues.send = AsyncMock(return_value={'id':'panel'})
+        for group, nick in [('group-openid', '本群名片'), ('other', '其他群名片')]:
+            await queues.execute(('official-A','app-A',group),'等车','','member-openid',nick,'m')
+        await source.client.on_interaction_create(dict(payload(), timestamp='bad'))
+        text = bot.call_action.await_args.kwargs['message'][1]['data']['text']
+        assert '请求人：本群名片\n点击时间：1970-01-01 08:00:00' in text
+        assert '其他群名片' not in text and '别人的群名片' not in text
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('change', ['closed', 'ban', 'mapping'])
+def test_callback_rechecks_destination_and_hours_after_nickname_lookup(callback_setup, change):
+    obj, source, bot, route, payload = callback_setup
+    obj.db.get_official_identity.return_value = {'qq_id':'54321'}
+    service = obj._get_onebot_call_all()
+    service.clock = lambda: 16 * 3600 - 1
+    async def call(action, **kwargs):
+        if action == 'get_login_info':
+            return {'user_id':90001}
+        if action == 'get_group_member_info':
+            if change == 'closed':
+                service.clock = lambda: 16 * 3600
+            elif change == 'ban':
+                obj.db.get_group_ban.return_value = True
+            else:
+                route['onebot_group_id'] = '88888'
+            return {'card': '群名片'}
+        return {'message_id': 77}
+    bot.call_action.side_effect = call
+    asyncio.run(source.client.on_interaction_create(payload()))
+    sent = [c.kwargs['message'] for c in bot.call_action.await_args_list if c.args[0] == 'send_group_msg']
+    if change == 'closed':
+        assert len(sent) == 1 and sent[0][0]['type'] == 'text'
+        assert '开放时段' in sent[0][0]['data']['text']
+    else:
+        assert not sent
+    assert service.remaining(('snow-A', '90001', '100001')) == 0
+
+
 def test_callback_button_sends_via_onebot_without_user_message_and_shares_command_cooldown(callback_setup):
     obj, source, bot, _, payload = callback_setup
     async def run():
@@ -599,6 +730,8 @@ def test_callback_button_sends_via_onebot_without_user_message_and_shares_comman
         assert [c.args[0] for c in bot.call_action.await_args_list] == ['get_login_info', 'send_group_msg']
         message = bot.call_action.await_args.kwargs['message']
         assert message[0] == {'type': 'at', 'data': {'qq': 'all'}}
+        assert '请求人：未获取到群昵称' in message[1]['data']['text']
+        assert 'member-openid' not in message[1]['data']['text']
         assert bot.call_action.await_args.kwargs['group_id'] == 100001
         await source.client.on_interaction_create(payload('interaction-2'))
         assert source.client.api.on_interaction_result.await_args.kwargs['code'] == 0
@@ -3675,6 +3808,7 @@ def test_call_all_uses_native_official_markdown_and_selected_permission(official
     ev.get_platform_name = lambda: platform_name
     platform.meta = lambda: SimpleNamespace(name=platform_name)
     ev.get_message_str = lambda: '/呼叫全体'
+    ev.message_obj.raw_message.author = {'member_nickname': '群名片<qqbot-at-everyone />'}
     set_platform_commands(obj, ev, ['呼叫全体'])
     obj.config['official_queue_markdown_template_id'] = template
     async def scenario():
@@ -3685,6 +3819,7 @@ def test_call_all_uses_native_official_markdown_and_selected_permission(official
         markdown = params['markdown']
         text = markdown['params'][0]['values'][0] if template else markdown['content']
         assert text.count('<qqbot-at-everyone />') == 1 and '友谊' in text
+        assert '请求人：群名片&lt;' in text and '请求时间：1970-01-01 08:00:00' in text
         assert '**友谊等车**' in text and '当前没有队伍喵。' in text
         rows = params['keyboard']['content']['rows']
         assert [len(row['buttons']) for row in rows] == [3, 3]
@@ -3866,14 +4001,16 @@ def test_call_all_defaults_to_onebot_without_needing_an_at_or_wake_prefix(plugin
     ev.get_platform_id = lambda: 'snowluma-A'
     ev.get_self_id = lambda: '90001'
     ev.is_at_or_wake_command = False
-    ev.message_obj = SimpleNamespace(message_id='1001', raw_message={})
+    ev.message_obj = SimpleNamespace(message_id='1001', raw_message={
+        'sender': {'card':'KC-红莲', 'nickname':'昵称'}})
     ev.bot.call_action.return_value = {'message_id': 77}
     assert plugin_module.OfficialQueueFilter().filter(ev, {'wake_prefix': ['!']})
     async def run():
         await obj.official_queue_cmd(ev)
         ev.bot.call_action.assert_awaited_once_with('send_group_msg', self_id=90001,
             group_id=100, message=[{'type': 'at', 'data': {'qq': 'all'}},
-                {'type': 'text', 'data': {'text': '\n来打友谊喵！发送 /友谊等车 查看或创建队伍，一起接友谊～'}}])
+                {'type': 'text', 'data': {'text': '\n来打友谊喵！发送 /友谊等车 查看或创建队伍，一起接友谊～'
+                                                   '\n请求人：KC-红莲\n请求时间：1970-01-01 08:00:00'}}])
         ev.send.assert_not_awaited()
         ev.message_obj.message_id = '1002'
         await obj.official_queue_cmd(ev)

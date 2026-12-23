@@ -643,7 +643,8 @@ def test_call_all_cooldown_is_shared_by_users_and_cars_without_changing_timers(s
         assert '**1号车 · 1人**' in calls[0] and '**2号车 · 1人**' in calls[0]
         assert all(name in calls[0] for name in ('群名片u1', '群名片u2'))
         assert calls[0].count('![头像 #32px #32px]') == 2
-        assert calls[0].count('0:50') == 2 and calls[0].count('自动清理：9分10秒') == 2
+        assert calls[0].count(' 0:50') == 2 and calls[0].count('自动清理：9分10秒') == 2
+        assert '请求人：群名片u1\n请求时间：1970-01-01 08:00:50' in calls[0]
         assert all(car['id'] in calls[0] for car in service.room(SCOPE)['cars'])
         assert 'qqbot-at-user' not in calls[0]
         await act('呼叫全体', uid='u2')

@@ -33,13 +33,14 @@ from astrbot.api.star import Star, StarTools, register
 
 from . import chart, help_guide, lineup, stats
 from .official_queue import WaitingQueues, PLATFORMS as QUEUE_PLATFORMS, parse_command as parse_queue_command, HELP as OFFICIAL_QUEUE_HELP, safe as queue_safe
-from .official_queue import CallAllClosed, call_all_closed_message
+from .official_queue import CallAllClosed, call_all_closed_message, call_all_invitation
 from .official_queue import group_nickname as queue_group_nickname
 from .official_queue import require_receipt as require_queue_receipt
 from .onebot_call_all import OneBotCallAll
 from .onebot_send_timing import observe_onebot_send
 from .superpre import SuperPreError, SuperPrePackages
-from .queue_callback import QueueCallbackHooks, callback_identity, mapped_group, field as callback_field
+from .queue_callback import (QueueCallbackHooks, callback_identity, click_time, lookup_requester,
+                             mapped_group, field as callback_field)
 from .command_args import parse_command_args, parse_managed_ids, single_name
 from .command_guard import command_candidates, is_command_message, message_text as command_message_text
 from . import platform_policy
@@ -485,7 +486,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.45.3")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.45.4")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -1027,7 +1028,12 @@ class BattleReportPlugin(Star):
             await event.send(event.plain_result(err))
             return
         async def send():
-            return await self._send_onebot_call_all(event.bot, scope[1], group)
+            sender = callback_field(getattr(event.message_obj, 'raw_message', None), 'sender')
+            name = queue_group_nickname(sender, callback_field(sender, 'nickname')) or event.get_sender_name()
+            if not isinstance(name, str) or name == str(event.get_sender_id()):
+                name = ''
+            invitation = call_all_invitation(name, requested_at)
+            return await self._send_onebot_call_all(event.bot, scope[1], group, invitation)
         prompt = await service.execute((*scope, group), str(event.message_obj.message_id or ''),
                                        send, requested_at=requested_at)
         if prompt:
@@ -1039,11 +1045,11 @@ class BattleReportPlugin(Star):
                                                  call_all_closed=self._call_all_closed)
         return self._onebot_call_all
 
-    async def _send_onebot_call_all(self, bot, self_id, group):
+    async def _send_onebot_call_all(self, bot, self_id, group, invitation):
         return await asyncio.wait_for(bot.call_action('send_group_msg',
             self_id=int(self_id), group_id=int(group), message=[
                 {'type': 'at', 'data': {'qq': 'all'}},
-                {'type': 'text', 'data': {'text': '\n来打友谊喵！发送 /友谊等车 查看或创建队伍，一起接友谊～'}},
+                {'type': 'text', 'data': {'text': '\n' + invitation}},
             ]), timeout=20)
 
     def _sync_queue_callbacks(self):
@@ -1061,7 +1067,8 @@ class BattleReportPlugin(Star):
             logger.warning('呼叫全体回调缺少有效互动ID，未发送')
             return
         try:
-            _, group_openid, _ = callback_identity(platform, interaction)
+            _, group_openid, member_openid = callback_identity(platform, interaction)
+            appid = str(platform.appid)
             source_id = str(platform.meta().id)
             if (self.context.get_platform_inst(source_id) is not platform
                     or platform.meta().name not in QUEUE_PLATFORMS
@@ -1078,6 +1085,7 @@ class BattleReportPlugin(Star):
                 return
             service = self._get_onebot_call_all()
             requested_at = service.clock()
+            clicked_at = click_time(interaction, requested_at)
             was_cooling = service.remaining(scope) > 0
         except ValueError as error:
             logger.warning('呼叫全体回调未执行：%s；官方连接=%s，群OpenID=%s', error,
@@ -1091,7 +1099,9 @@ class BattleReportPlugin(Star):
             logger.warning('呼叫全体回调命中禁用群，未发送')
             return
         bot = target.get_client()
-        async def verify_target():
+        requester = ''
+        async def verify_target(*, for_call):
+            nonlocal requester
             # 映射/权限变化时不能继续把旧目标当作新配置发送。
             if (mapped_group(self.config, source_id, group_openid) != scope
                     or self.context.get_platform_inst(scope[0]) is not target
@@ -1105,9 +1115,23 @@ class BattleReportPlugin(Star):
                 login = login['data'] if login.get('retcode', 0) == 0 else None
             if not isinstance(login, dict) or str(login.get('user_id')) != scope[1]:
                 raise ValueError('无法确认映射的SnowLuma机器人QQ')
+            if for_call and not self._call_all_closed(service.clock()):
+                try:
+                    requester = await asyncio.wait_for(lookup_requester(
+                        self.context, self.db, bot, scope, appid, group_openid, member_openid), timeout=2)
+                except Exception as error:
+                    logger.warning('呼叫全体群昵称查询失败：%s', type(error).__name__)
+                if not requester or requester == member_openid:
+                    requester = queue_group_nickname(interaction)
+                queues = getattr(self, '_waiting_queues', None)
+                if queues and (not requester or requester == member_openid):
+                    requester = queues.current_nickname((source_id, appid, group_openid), member_openid)
+                if requester == member_openid:
+                    requester = ''
             if (mapped_group(self.config, source_id, group_openid) != scope
                     or self.context.get_platform_inst(scope[0]) is not target
                     or self.context.get_platform_inst(source_id) is not platform
+                    or str(platform.appid) != appid
                     or not self.config.get('official_queue_enabled', True) or self._check_db()
                     or not platform_policy.command_allowed(self.config, 'aiocqhttp', scope[0], '呼叫全体')
                     or not any(platform_policy.command_allowed(self.config, platform.meta().name, source_id, cmd)
@@ -1115,8 +1139,9 @@ class BattleReportPlugin(Star):
                     or await self.db.get_group_ban(group_openid) or await self.db.get_group_ban(scope[2])):
                 raise ValueError('呼叫全体映射、权限或群状态已改变，未发送')
         async def send():
-            return await self._send_onebot_call_all(bot, scope[1], scope[2])
-        prompt = await service.execute(scope, f'qqinteraction:{platform.appid}:{interaction_id}', send,
+            invitation = call_all_invitation(requester, clicked_at, button=True)
+            return await self._send_onebot_call_all(bot, scope[1], scope[2], invitation)
+        prompt = await service.execute(scope, f'qqinteraction:{appid}:{interaction_id}', send,
                                        status_only=was_cooling, requested_at=requested_at,
                                        verify_target=verify_target)
         if prompt:

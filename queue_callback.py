@@ -4,15 +4,77 @@ import inspect
 import json
 import re
 import time
+from datetime import datetime
 
 try:
-    from .official_queue import CALL_ALL_CALLBACK, PLATFORMS
+    from .official_queue import BEIJING_TZ, CALL_ALL_CALLBACK, PLATFORMS, group_nickname
 except ImportError:
-    from official_queue import CALL_ALL_CALLBACK, PLATFORMS
+    from official_queue import BEIJING_TZ, CALL_ALL_CALLBACK, PLATFORMS, group_nickname
 
 
 def field(obj, name, default=None):
     return obj.get(name, default) if isinstance(obj, dict) else getattr(obj, name, default)
+
+
+def click_time(interaction, received_at):
+    """QQ 互动时间只用于展示。开放时段和冷却始终使用本地时钟。"""
+    value = field(interaction, 'timestamp')
+    try:
+        if isinstance(value, str) and not value.strip().isdigit():
+            dt = datetime.fromisoformat(value.strip().replace('Z', '+00:00'))
+            stamp = (dt if dt.tzinfo else dt.replace(tzinfo=BEIJING_TZ)).timestamp()
+        elif value and not isinstance(value, bool):
+            stamp = float(value)
+            if stamp >= 10**12:
+                stamp /= 1000
+        else:
+            return received_at
+        if 0 < stamp < 10**10:
+            return stamp
+    except (TypeError, ValueError, OverflowError, OSError):
+        pass
+    return received_at
+
+
+async def _official_plus(context):
+    """兼容官机增强的 public_api 和新版 AstrBot 服务接口。"""
+    get_star = getattr(context, 'get_registered_star', None)
+    star = get_star('astrbot_plugin_qq_official_plus') if callable(get_star) else None
+    if star and star.activated:
+        api = getattr(star.star_cls, 'public_api', None)
+        if api is not None:
+            return api
+    require = getattr(getattr(context, 'service', None), 'require', None)
+    if callable(require):
+        return await require('railgun19457/astrbot_plugin_qq_official_plus', 'qq-official-api', timeout=0)
+
+
+async def lookup_requester(context, db, bot, scope, appid, group_openid, member_openid):
+    """只按当前应用的已确认映射查询目标群单个成员，不能把 OpenID 当 QQ。"""
+    identity = await db.get_official_identity(appid, member_openid)
+    qq = identity.get('qq_id') if identity else None
+    if not qq:
+        api = await _official_plus(context)
+        if api is None:
+            return ''
+        qq = await api.resolve_qq(appid, member_openid)
+        if not qq and callable(getattr(api, 'get_group_member', None)):
+            response = await api.get_group_member(appid, group_openid, member_openid)
+            if field(response, 'ok') is True:
+                data = field(response, 'data')
+                return group_nickname(data) or group_nickname({'member': data, 'author': data})
+    if not re.fullmatch(r'[1-9][0-9]{4,19}', str(qq)):
+        return ''
+    reply = await bot.call_action('get_group_member_info', self_id=int(scope[1]),
+                                  group_id=int(scope[2]), user_id=int(qq), no_cache=True)
+    if not isinstance(reply, dict) or reply.get('status') == 'failed' or reply.get('retcode', 0) != 0:
+        return ''
+    member = reply.get('data', reply)
+    if (not isinstance(member, dict) or str(member.get('user_id', qq)) != str(qq)
+            or str(member.get('group_id', scope[2])) != scope[2]):
+        return ''
+    name = group_nickname(member, member.get('nickname'))
+    return name if name != str(qq) else ''
 
 
 def owns(interaction):

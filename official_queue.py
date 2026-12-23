@@ -148,11 +148,11 @@ def group_nickname(source, fallback=''):
     def get(obj, key):
         return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
     raw = get(source, 'raw_data') or source
-    for obj, keys in [(get(raw, 'member'), ('nick', 'card', 'group_nickname')),
-                      (get(source, 'member'), ('nick', 'card', 'group_nickname')),
-                      (get(raw, 'author'), ('member_name', 'group_nickname', 'card')),
-                      (get(source, 'author'), ('member_name', 'group_nickname', 'card')),
-                      (raw, ('member_name', 'group_nickname', 'card'))]:
+    card_keys = ('card', 'member_nickname', 'member_name', 'group_nickname')
+    for obj, keys in [(get(raw, 'member'), (*card_keys, 'nick')),
+                      (get(source, 'member'), (*card_keys, 'nick')),
+                      (get(raw, 'author'), card_keys), (get(source, 'author'), card_keys),
+                      (raw, card_keys)]:
         for key in keys:
             value = get(obj, key)
             if isinstance(value, str) and value.strip():
@@ -167,6 +167,15 @@ def group_nickname(source, fallback=''):
 def safe(text):
     text = html.escape(str(text).replace('\n', ' ').replace('\r', ' '), quote=True)
     return re.sub(r'([\\`*_{}\[\]()#+.!|>~-])', r'\\\1', text)
+
+
+def call_all_invitation(name, timestamp, *, button=False, markdown=False):
+    # 昵称只占一行，不能伪造时间、CQ 码或官方 Markdown 标签。
+    name = ' '.join(name.split())[:64].replace('[CQ:', '［CQ:') or '未获取到群昵称'
+    stamp = datetime.fromtimestamp(timestamp, BEIJING_TZ)
+    label = '点击时间' if button else '请求时间'
+    return ('来打友谊喵！发送 /友谊等车 查看或创建队伍，一起接友谊～\n'
+            f'请求人：{safe(name) if markdown else name}\n{label}：{stamp:%Y-%m-%d %H:%M:%S}')
 
 
 def mention(uid):
@@ -369,6 +378,15 @@ class WaitingQueues:
     def room(self, scope):
         return self.state['rooms'][self.key(scope)]
 
+    def current_nickname(self, scope, uid):
+        """只读取当前群在队成员的原昵称，不使用面板上的角色名。"""
+        room = self.state['rooms'].get(self.key(scope))
+        if room:
+            for car in room['cars']:
+                if uid in car['members'] and car['deadline'] > self.clock():
+                    return car['members'][uid]['name']
+        return ''
+
     @staticmethod
     def notify(room, text, users, *, message_format='markdown', after=None, expires_at=None):
         notice = {'id': uuid4().hex, 'text': text,
@@ -549,11 +567,12 @@ class WaitingQueues:
             group_number_id = self.notify(room, args[-1], [], message_format='text', after=notice_id)
             self.notify(room, roster, [], message_format='roster', after=group_number_id)
 
-    async def panel(self, scope, room, car=None, *, call_all=False, status=''):
+    async def panel(self, scope, room, car=None, *, invitation='', status=''):
         openids = {uid for car in room['cars'] for uid in car['members']}
         _, role_names = await self.resolve_roster(scope, openids)
         now = self.clock()
-        sections = ['<qqbot-at-everyone />\n来打友谊喵！发送 /友谊等车 查看或创建队伍，一起接友谊～'] if call_all else []
+        call_all = bool(invitation)
+        sections = ['<qqbot-at-everyone />\n' + invitation] if call_all else []
         sections.append('**友谊等车**')
         if status:
             sections.append(status)
@@ -617,7 +636,9 @@ class WaitingQueues:
                     if remaining > 0:
                         raise ValueError(f'呼叫全体冷却中，还需{remaining // 60}分{remaining % 60:02}秒喵。')
                     try:
-                        await self.panel(scope, room, call_all=True)
+                        requester = name or self.current_nickname(scope, uid)
+                        invitation = call_all_invitation(requester, requested_at, markdown=True)
+                        await self.panel(scope, room, invitation=invitation)
                     except CallAllClosed:
                         raise
                     except Exception as error:

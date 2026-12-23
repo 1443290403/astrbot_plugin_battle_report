@@ -84,7 +84,7 @@ class OneBotCallAll:
             closed = self.call_all_closed(now) or self.call_all_closed(requested_at)
             status_only = status_only or room['until'] > now
             if verify_target is not None:
-                await verify_target()
+                await verify_target(for_call=not closed and not status_only)
                 now = self.clock()
                 closed = self.call_all_closed(now) or closed
             if closed:
