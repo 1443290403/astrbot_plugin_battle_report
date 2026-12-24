@@ -5,6 +5,7 @@
 """
 
 import os
+from functools import lru_cache
 from math import ceil, floor
 from pathlib import Path
 
@@ -38,6 +39,7 @@ _SERIF_FONT_CANDIDATES = [
 _font_cache: dict[tuple, object] = {}
 _warned = False
 _VICTORIAN_CORNER = Path(__file__).with_name("assets") / "victorian_corner.png"
+_CREST = Path(__file__).with_name("assets") / "duelist_crest.png"
 
 _LETTER_PAPER = "#f8f4ec"
 _TABLE_PAPER = "#fcf9f2"
@@ -53,6 +55,39 @@ _SUMMARY_BG = "#f0e8d7"
 _ROW_STRIPE = "#f6f0e4"
 _ROW_LINE = "#e4dac7"
 _BORDER = "#c9bda5"
+
+
+@lru_cache(maxsize=1)
+def _crest_ink(path: Path):
+    """只缓存原尺寸的单通道墨线。白色高光和透明区域都保留原纸色。"""
+    from PIL import Image, ImageChops, ImageOps
+
+    try:
+        with Image.open(path) as source, source.convert("RGBA") as art:
+            return ImageChops.multiply(ImageOps.invert(art.convert("L")), art.getchannel("A"))
+    except OSError:
+        return None
+
+
+def _draw_crest(image, bounds, *, opacity=0.23):
+    """表格的实色底已经铺好，限于纸面和单元格底色印一枚等比缩放的浅色纹章。"""
+    from PIL import Image, ImageChops, ImageColor
+
+    ink = _crest_ink(_CREST)
+    left, top, right, bottom = bounds
+    if ink is None or right <= left or bottom <= top:
+        return
+    scale = min((right - left) / ink.width, (bottom - top) / ink.height, 1)
+    w, h = max(1, round(ink.width * scale)), max(1, round(ink.height * scale))
+    x, y = (left + right - w) // 2, (top + bottom - h) // 2
+    box = x, y, x + w, y + h
+    # 跳过文字、曲线、网格和边框，避免在深色笔画上再次着色。
+    paper = {ImageColor.getcolor(color, "L") for color in (
+        _LETTER_PAPER, _TABLE_PAPER, _ROW_STRIPE, _TEAM_BG, _HEADER_BG, _SUMMARY_HEAD, _SUMMARY_BG
+    )}
+    with image.crop(box) as region, ink.resize((w, h), Image.Resampling.LANCZOS) as lines:
+        mask = region.convert("L").point(lambda v: round(255 * opacity) if v in paper else 0)
+        image.paste(_ACCENT_INK, box, ImageChops.multiply(lines, mask))
 
 
 def _draw_victorian_border(image) -> None:
@@ -300,6 +335,8 @@ def _trend_image(
             draw.line((key_start, legend_y, key_end, legend_y), fill=color, width=2)
         legend_right = key_start - round(16 * scale)
 
+    if framed:
+        _draw_crest(img, (margin_left, 42, width - margin_right, height - 50), opacity=0.19)
     return img
 
 
@@ -412,6 +449,7 @@ def make_mc_image(report, out_path: Path) -> Path:
 
         for i, line in enumerate(notes):
             label(pad, bottom+16+i*30, line, small, _GAMES_INK if report.history.note else _MUTED_INK)
+        _draw_crest(image, (pad, 60, width - pad, height - 60), opacity=0.21)
         image.save(out_path)
     return out_path.resolve()
 
@@ -547,6 +585,8 @@ def make_record_images(title: str, home_team: str, period: str,
                   font=body_font, fill=_MUTED_INK, anchor="mm")
     draw.text((width / 2, height - 43), "平局不计胜率 · 踢馆积分单独统计",
               font=small_font, fill=_MUTED_INK, anchor="mm")
+    metrics_bottom = header_h + metrics_h - (24 if details else gap)
+    _draw_crest(img, (pad, header_h, width - pad, metrics_bottom))
     img.save(out_path)
     img.close()
     return [out_path.resolve()]
@@ -695,6 +735,8 @@ def make_ranking_image(
         draw_table(team_header, [team_values], team_widths, team_fonts, y, ["center"] * len(team_header))
     draw_table(rank_header, shown, rank_widths, rank_fonts, y + team_h, aligns, ranked=True)
     draw.rectangle((margin, y, right, y + team_h + rank_h), outline=_BORDER)
+    _draw_crest(img, (margin + 50, paper_margin_y + team_h, right - 50,
+                      y + team_h + rank_h - note_h), opacity=0.20)
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)

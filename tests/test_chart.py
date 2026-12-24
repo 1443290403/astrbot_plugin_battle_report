@@ -395,6 +395,45 @@ def test_victorian_border_frames_all_chart_outputs_with_one_rule_and_clear_outer
                 assert (difference.crop(center).getbbox() is not None) == (y == height - 16)
 
 
+def test_crest_only_tints_the_background_and_keeps_the_embedded_trend_clear(tmp_path, monkeypatch):
+    from datetime import datetime
+    import mc_arena as mc
+    from stats import build_record_metrics
+
+    cells = build_ranking_cells(_rows() * 4)
+    metrics = build_record_metrics(dict(wins=7, losses=3))
+    points = [dict(date="2026-12-01", win_rate=70, total=10),
+              dict(date="2026-12-02", win_rate=60, total=15)]
+    now = datetime(2026, 12, 2, tzinfo=mc.BEIJING)
+    history = mc.History(mc.Results(1, 1), ((now, 1300), (now, 1320)))
+    report = mc.Report("云玩家", mc.Profile(1320, 123, history.monthly), history, now)
+
+    def render(folder):
+        chart.make_record_images("云玩家", "KC", "本月", metrics, points, folder / "player.png",
+                                 details=[("云玩家", metrics)])
+        chart.make_record_images("KC", "KC", "本月", metrics, points, folder / "team.png", team=True)
+        chart.make_ranking_image(cells, _aligns(cells), "排行", folder / "rank.png", panel=_panel())
+        chart.make_trend_chart(points, "趋势", folder / "trend.png")
+        chart.make_mc_image(report, folder / "mc.png")
+
+    render(tmp_path / "decorated")
+    monkeypatch.setattr(chart, "_CREST", tmp_path / "missing.png")
+    render(tmp_path / "plain")
+    for name in ("player.png", "team.png", "rank.png", "trend.png", "mc.png"):
+        with Image.open(tmp_path / "decorated" / name) as actual, Image.open(tmp_path / "plain" / name) as plain:
+            assert actual.size == plain.size
+            diff = ImageChops.difference(actual, plain)
+            left, top, right, bottom = diff.getbbox()
+            assert 34 < left < right < actual.width - 34
+            assert 34 < top < bottom < actual.height - 34
+            assert right - left > 200 and bottom - top > 200
+            assert max(hi for _, hi in diff.getextrema()) < 50
+            foreground = plain.convert("L").point(lambda v: 255 if v < 220 else 0)
+            assert ImageChops.multiply(diff.convert("L"), foreground).getbbox() is None
+            if name in ("player.png", "team.png"):
+                assert bottom < actual.height - 450
+
+
 @pytest.mark.parametrize("max_rows", [1, None])
 def test_team_summary_stacks_without_widening_or_changing_ranking_rows(tmp_path, max_rows):
     cells = build_ranking_cells(_rows() * 12)
