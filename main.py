@@ -486,7 +486,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.45.4")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.45.5")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -1139,7 +1139,7 @@ class BattleReportPlugin(Star):
                     or await self.db.get_group_ban(group_openid) or await self.db.get_group_ban(scope[2])):
                 raise ValueError('呼叫全体映射、权限或群状态已改变，未发送')
         async def send():
-            invitation = call_all_invitation(requester, clicked_at, button=True)
+            invitation = call_all_invitation(requester, clicked_at)
             return await self._send_onebot_call_all(bot, scope[1], scope[2], invitation)
         prompt = await service.execute(scope, f'qqinteraction:{appid}:{interaction_id}', send,
                                        status_only=was_cooling, requested_at=requested_at,

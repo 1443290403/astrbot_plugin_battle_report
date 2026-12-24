@@ -169,13 +169,12 @@ def safe(text):
     return re.sub(r'([\\`*_{}\[\]()#+.!|>~-])', r'\\\1', text)
 
 
-def call_all_invitation(name, timestamp, *, button=False, markdown=False):
+def call_all_invitation(name, timestamp, *, markdown=False):
     # 昵称只占一行，不能伪造时间、CQ 码或官方 Markdown 标签。
     name = ' '.join(name.split())[:64].replace('[CQ:', '［CQ:') or '未获取到群昵称'
     stamp = datetime.fromtimestamp(timestamp, BEIJING_TZ)
-    label = '点击时间' if button else '请求时间'
     return ('来打友谊喵！发送 /友谊等车 查看或创建队伍，一起接友谊～\n'
-            f'请求人：{safe(name) if markdown else name}\n{label}：{stamp:%Y-%m-%d %H:%M:%S}')
+            f'{safe(name) if markdown else name} {stamp:%Y-%m-%d %H:%M:%S}')
 
 
 def mention(uid):

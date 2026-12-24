@@ -619,7 +619,7 @@ def test_callback_uses_clicker_card_and_qq_timestamp_before_ack_and_lookup(callb
         message = bot.call_action.await_args.kwargs['message']
         assert [part['type'] for part in message] == ['at', 'text']
         text = message[1]['data']['text']
-        assert '请求人：KC-红莲\n点击时间：2026-12-22 12:05:06' in text
+        assert text.splitlines()[-1] == 'KC-红莲 2026-12-22 12:05:06'
         assert not any(value in text for value in ('角色ID', 'QQ昵称', '54321', 'member-openid'))
         assert service.remaining(('snow-A','90001','100001')) == 1800
         await source.client.on_interaction_create(click)
@@ -654,10 +654,10 @@ def test_callback_official_plus_fallback_for_unbound_clicker(callback_setup, api
     text = bot.call_action.await_args.kwargs['message'][1]['data']['text']
     if direct:
         api.get_group_member.assert_awaited_once_with('app-A', 'group-openid', 'member-openid')
-        assert '请求人：名片' in text
+        assert text.splitlines()[-1] == '名片 1970-01-01 08:00:00'
     else:
         api.get_group_member.assert_not_awaited()
-        assert '请求人：QQ昵称' in text
+        assert text.splitlines()[-1] == 'QQ昵称 1970-01-01 08:00:00'
 
 
 @pytest.mark.parametrize('failure', ['timeout', 'wrong_user', 'wrong_group', 'denied'])
@@ -687,7 +687,7 @@ def test_callback_falls_back_to_same_room_nickname_and_time_before_ack(callback_
             await queues.execute(('official-A','app-A',group),'等车','','member-openid',nick,'m')
         await source.client.on_interaction_create(dict(payload(), timestamp='bad'))
         text = bot.call_action.await_args.kwargs['message'][1]['data']['text']
-        assert '请求人：本群名片\n点击时间：1970-01-01 08:00:00' in text
+        assert text.splitlines()[-1] == '本群名片 1970-01-01 08:00:00'
         assert '其他群名片' not in text and '别人的群名片' not in text
     asyncio.run(run())
 
@@ -730,7 +730,7 @@ def test_callback_button_sends_via_onebot_without_user_message_and_shares_comman
         assert [c.args[0] for c in bot.call_action.await_args_list] == ['get_login_info', 'send_group_msg']
         message = bot.call_action.await_args.kwargs['message']
         assert message[0] == {'type': 'at', 'data': {'qq': 'all'}}
-        assert '请求人：未获取到群昵称' in message[1]['data']['text']
+        assert message[1]['data']['text'].splitlines()[-1] == '未获取到群昵称 1970-01-01 08:00:00'
         assert 'member-openid' not in message[1]['data']['text']
         assert bot.call_action.await_args.kwargs['group_id'] == 100001
         await source.client.on_interaction_create(payload('interaction-2'))
@@ -3819,7 +3819,8 @@ def test_call_all_uses_native_official_markdown_and_selected_permission(official
         markdown = params['markdown']
         text = markdown['params'][0]['values'][0] if template else markdown['content']
         assert text.count('<qqbot-at-everyone />') == 1 and '友谊' in text
-        assert '请求人：群名片&lt;' in text and '请求时间：1970-01-01 08:00:00' in text
+        assert text.splitlines()[2].startswith('群名片&lt;')
+        assert text.splitlines()[2].endswith(' 1970-01-01 08:00:00')
         assert '**友谊等车**' in text and '当前没有队伍喵。' in text
         rows = params['keyboard']['content']['rows']
         assert [len(row['buttons']) for row in rows] == [3, 3]
@@ -4010,7 +4011,7 @@ def test_call_all_defaults_to_onebot_without_needing_an_at_or_wake_prefix(plugin
         ev.bot.call_action.assert_awaited_once_with('send_group_msg', self_id=90001,
             group_id=100, message=[{'type': 'at', 'data': {'qq': 'all'}},
                 {'type': 'text', 'data': {'text': '\n来打友谊喵！发送 /友谊等车 查看或创建队伍，一起接友谊～'
-                                                   '\n请求人：KC-红莲\n请求时间：1970-01-01 08:00:00'}}])
+                                                   '\nKC-红莲 1970-01-01 08:00:00'}}])
         ev.send.assert_not_awaited()
         ev.message_obj.message_id = '1002'
         await obj.official_queue_cmd(ev)
