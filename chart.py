@@ -58,36 +58,36 @@ _BORDER = "#c9bda5"
 
 
 @lru_cache(maxsize=1)
-def _crest_ink(path: Path):
-    """只缓存原尺寸的单通道墨线。白色高光和透明区域都保留原纸色。"""
-    from PIL import Image, ImageChops, ImageOps
+def _crest_art(path: Path):
+    """保留原画的颜色、高光和透明度。缓存只读的原尺寸图，避免重复解码。"""
+    from PIL import Image
 
     try:
-        with Image.open(path) as source, source.convert("RGBA") as art:
-            return ImageChops.multiply(ImageOps.invert(art.convert("L")), art.getchannel("A"))
+        with Image.open(path) as source:
+            return source.convert("RGBA")
     except OSError:
         return None
 
 
-def _draw_crest(image, bounds, *, opacity=0.23):
-    """表格的实色底已经铺好，限于纸面和单元格底色印一枚等比缩放的浅色纹章。"""
+def _draw_crest(image, bounds, *, opacity=0.18):
+    """只在纸面和单元格底色上叠加原图，保留闪电和背景的明暗差异。"""
     from PIL import Image, ImageChops, ImageColor
 
-    ink = _crest_ink(_CREST)
+    art = _crest_art(_CREST)
     left, top, right, bottom = bounds
-    if ink is None or right <= left or bottom <= top:
+    if art is None or right <= left or bottom <= top:
         return
-    scale = min((right - left) / ink.width, (bottom - top) / ink.height, 1)
-    w, h = max(1, round(ink.width * scale)), max(1, round(ink.height * scale))
+    scale = min((right - left) / art.width, (bottom - top) / art.height, 1)
+    w, h = max(1, round(art.width * scale)), max(1, round(art.height * scale))
     x, y = (left + right - w) // 2, (top + bottom - h) // 2
     box = x, y, x + w, y + h
     # 跳过文字、曲线、网格和边框，避免在深色笔画上再次着色。
     paper = {ImageColor.getcolor(color, "L") for color in (
         _LETTER_PAPER, _TABLE_PAPER, _ROW_STRIPE, _TEAM_BG, _HEADER_BG, _SUMMARY_HEAD, _SUMMARY_BG
     )}
-    with image.crop(box) as region, ink.resize((w, h), Image.Resampling.LANCZOS) as lines:
+    with image.crop(box) as region, art.resize((w, h), Image.Resampling.LANCZOS) as scaled:
         mask = region.convert("L").point(lambda v: round(255 * opacity) if v in paper else 0)
-        image.paste(_ACCENT_INK, box, ImageChops.multiply(lines, mask))
+        image.paste(scaled, box, ImageChops.multiply(scaled.getchannel("A"), mask))
 
 
 def _draw_victorian_border(image) -> None:
@@ -336,7 +336,7 @@ def _trend_image(
         legend_right = key_start - round(16 * scale)
 
     if framed:
-        _draw_crest(img, (margin_left, 42, width - margin_right, height - 50), opacity=0.19)
+        _draw_crest(img, (margin_left, 42, width - margin_right, height - 50), opacity=0.14)
     return img
 
 
@@ -449,7 +449,7 @@ def make_mc_image(report, out_path: Path) -> Path:
 
         for i, line in enumerate(notes):
             label(pad, bottom+16+i*30, line, small, _GAMES_INK if report.history.note else _MUTED_INK)
-        _draw_crest(image, (pad, 60, width - pad, height - 60), opacity=0.21)
+        _draw_crest(image, (pad, 60, width - pad, height - 60), opacity=0.16)
         image.save(out_path)
     return out_path.resolve()
 
@@ -736,7 +736,7 @@ def make_ranking_image(
     draw_table(rank_header, shown, rank_widths, rank_fonts, y + team_h, aligns, ranked=True)
     draw.rectangle((margin, y, right, y + team_h + rank_h), outline=_BORDER)
     _draw_crest(img, (margin + 50, paper_margin_y + team_h, right - 50,
-                      y + team_h + rank_h - note_h), opacity=0.20)
+                      y + team_h + rank_h - note_h), opacity=0.15)
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)

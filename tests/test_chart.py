@@ -395,6 +395,23 @@ def test_victorian_border_frames_all_chart_outputs_with_one_rule_and_clear_outer
                 assert (difference.crop(center).getbbox() is not None) == (y == height - 16)
 
 
+def test_crest_keeps_source_colors_highlights_and_alpha(tmp_path, monkeypatch):
+    path = tmp_path / "art.png"
+    pixels = [(0, 155, 245, 255), (171, 84, 36, 255), (255, 255, 255, 255),
+              (5, 17, 61, 128), (0, 0, 0, 0)]
+    with Image.new("RGBA", (len(pixels), 1)) as art:
+        art.putdata(pixels)
+        art.save(path)
+    monkeypatch.setattr(chart, "_CREST", path)
+    paper = ImageColor.getrgb(chart._LETTER_PAPER)
+    with Image.new("RGB", (len(pixels), 1), paper) as card:
+        chart._draw_crest(card, (0, 0, card.width, 1), opacity=1)
+        assert [card.getpixel((x, 0)) for x in range(3)] == [p[:3] for p in pixels[:3]]
+        assert card.getpixel((3, 0)) == tuple(round((a*127 + b*128) / 255)
+                                             for a, b in zip(paper, pixels[3]))
+        assert card.getpixel((4, 0)) == paper
+
+
 def test_crest_only_tints_the_background_and_keeps_the_embedded_trend_clear(tmp_path, monkeypatch):
     from datetime import datetime
     import mc_arena as mc

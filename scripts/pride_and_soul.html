@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob: data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>原画底纹 · 战队对战战报</title>
+<style>
+*{box-sizing:border-box} body{margin:0;padding:5vh 5vw;color:#20354b;background:#f6f3ec;font:16px/1.7 system-ui,sans-serif} main{max-width:960px;margin:auto;padding:clamp(12px,4vw,42px);border:1px solid #beb8aa;background:#fdfaf3;display:grid;grid-template-columns:1fr 1.3fr;gap:28px;align-items:center}
+h1{font:700 32px/1.4 serif;margin:6px 0 24px}small{color:#64748b;letter-spacing:1px}p{margin:12px 0 18px}button,label{border:1px solid #305270;padding:9px 13px;border-radius:6px;cursor:pointer;color:#305270;background:#fffaf0;font-size:15px;line-height:1.5;display:inline-block}
+button:not(:disabled){background:#234868;color:white}button:disabled{cursor:default;opacity:.45}input{position:absolute;opacity:0;width:1px;height:1px}label:focus-within,button:focus-visible{outline:2px solid #28558a}#status{font-size:14px;min-height:48px}
+figure{margin:0;display:grid;place-items:center;background:#f8f4ec;aspect-ratio:1.14;border:1px solid #d5cebc;overflow:hidden} canvas{width:100%;height:auto}span{font-size:14px;color:#5c7181}footer{font-size:13px;margin:22px 0 0;color:#586673} @media(max-width:720px){main{grid-template-columns:1fr}body{padding:16px}figure{grid-row:1}}
+</style>
+<main><section><small>战队对战战报　/　v{{VERSION}}</small><h1>原画底纹</h1>
+<p>选择带有 PRIDE AND SOUL 卡名的整张原图。按原比例裁去卡名和效果栏，再让边缘自然淡出。</p>
+<label>选择原卡图片<input id="pick" type="file" accept="image/png,image/jpeg,image/webp"></label>
+<p id="status" aria-live="polite">支持与示例同版的 JPG、PNG 或 WebP 原图。</p>
+<button id="zip" disabled>下载安装包</button> <button id="png" disabled>保存透明底纹</button>
+<footer>图片在本机处理，全程离线。将生成的 ZIP 上传至 AstrBot 插件管理即可。插件会降低底纹透明度，保留原画色彩。</footer>
+</section>
+<figure><span id="hint">原画裁切预览</span><canvas id="view" hidden></canvas></figure></main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const pick=$("pick"),message=$("status"),view=$("view"),zip=$("zip"),png=$("png");
+let result=null,serial=0;
+if ("{{BINARY_PRESENT}}" !== "ready") {
+  pick.disabled=true;
+  message.textContent="这是源文件，请使用发布包中的离线工具。";
+}
+// Append one local PNG to a prepared plugin archive. Preserve original file offsets.
+function addCrest(archive, png) {
+  const filename = new TextEncoder().encode("assets/duelist_crest.png");
+  const base = new DataView(archive.buffer,archive.byteOffset,archive.length);
+  let end = archive.length-22;
+  while(end>0 && base.getUint32(end,true)!==0x06054b50) end--;
+  if (!end) throw new Error("安装包损坏，请重新下载。");
+  const count=base.getUint16(end+10,true), central=base.getUint32(end+16,true);
+  const crcTable=Uint32Array.from({length:256},(_,i)=>{
+    for(let k=0;k<8;k++) i=i&1 ? 0xedb88320^(i>>>1) : (i>>>1);
+    return i;
+  });
+  let crc=-1;
+  for (const b of png) crc=(crc>>>8)^crcTable[(crc^b)&255];
+  const h=new Uint8Array(30+filename.length);
+  const v=new DataView(h.buffer);
+  v.setUint32(0,0x04034b50,true);
+  v.setUint16(4,20,true);
+  v.setUint16(6,0x0800,true);
+  v.setUint16(12,0x5d98,true);
+  v.setUint32(14,~crc,true);
+  v.setUint32(18,png.length,true);
+  v.setUint32(22,png.length,true);
+  v.setUint16(26,filename.length,true);
+  h.set(filename,30);
+  const directory=new Uint8Array(46+filename.length);
+  const d=new DataView(directory.buffer);
+  d.setUint32(0,0x02014b50,true);
+  d.setUint16(4,20,true);
+  directory.set(h.subarray(4,30),6);
+  d.setUint32(42,central,true);
+  directory.set(filename,46);
+  const suffix=archive.slice(end,end+22);
+  const e=new DataView(suffix.buffer);
+  e.setUint16(8,count+1,true); e.setUint16(10,count+1,true);
+  e.setUint32(12,end-central+directory.length,true);
+  e.setUint32(16,central+h.length+png.length,true);
+  e.setUint16(20,0,true);
+  return new Blob([archive.subarray(0,central),h,png,archive.subarray(central,end),directory,suffix],{type:"application/zip"});
+}
+// 以原卡 1280 × 1864 为坐标系，裁切后只修改边缘透明度。
+function clip(pixels,width,height) {
+  const low = Math.floor(height*190/1864), high = Math.floor(height*1315/1864);
+  function ramp(x,a,b) {
+    const t = Math.max(0, Math.min(1,(x-a)/(b-a)));
+    return t*t*(3-2*t);
+  }
+  const bell=(x,center,sigma)=>Math.exp(-(((x-center)/sigma)**2));
+  const tops=new Float64Array(width), outerX=new Float64Array(width);
+  for(let i=0;i<width;i++){
+    const x=(i+0.5)*1280/width;
+    tops[i]=221-29*bell(x,409,164)-19*bell(x,560,60)-19*ramp(x,788,876);
+    outerX[i]=Math.pow(Math.abs((x-633)/643),3.9);
+  }
+  for(let j=low;j<high;j++){
+    const y=(j+0.5)*1864/height;
+    const L=1+45*ramp(y,828,948);
+    const R=1278-158*(ramp(y,346,463)*ramp(y,820,707));
+    const outerY=Math.pow(Math.abs((y-767)/591),3.9);
+    const bottom=ramp(y,1314,1132);
+    for(let i=0;i<width;i++){
+      const x=(i+0.5)*1280/width;
+      const top=ramp(y,Math.max(196,tops[i]),tops[i]+95);
+      const edge=Math.min(ramp(x,L,L+112),ramp(x,R,R-100),top,bottom);
+      const a=Math.min(edge,ramp(outerX[i]+outerY,1,.49));
+      const pos=(j*width+i)*4;
+      pixels[pos+3]=Math.round(a*pixels[pos+3]);
+      if(!pixels[pos+3]) pixels.fill(0,pos,pos+3);
+    }
+  }
+  return pixels.subarray(low*width*4,high*width*4);
+}
+pick.onchange=async()=>{
+ const file=pick.files[0]; if(!file)return;
+ const id=++serial;
+ png.disabled=zip.disabled=true;result=null;view.hidden=false;$("hint").hidden=true;
+ message.textContent="正在读取原图…";
+ let img;
+ try{
+   img=await createImageBitmap(file);
+   if(id!==serial)return;
+   const width=img.width,height=img.height;
+   if (Math.abs(width/height-1280/1864)>.002 || width<500||width>4096) throw new Error("请使用整张原卡图片，建议尺寸 1280 × 1864。");
+   const c=document.createElement("canvas");c.width=width;c.height=height;
+   const ctx=c.getContext("2d");ctx.drawImage(img,0,0);
+   const raw=ctx.getImageData(0,0,width,height);
+   const pixels=clip(raw.data,width,height);
+   view.width=width;view.height=pixels.length/(4*width);
+   view.getContext("2d").putImageData(new ImageData(pixels,width,view.height),0,0);
+   const out=await new Promise(resolve=>view.toBlob(resolve,"image/png"));
+   if(id!==serial)return;
+   if(!out)throw new Error("无法生成 PNG。");
+   result=out;message.textContent="已保留原画色彩及背景。确认预览后，点击下载安装包。";
+   png.disabled=zip.disabled=false;
+ }catch(err){if(id===serial){view.hidden=true;$("hint").hidden=false;message.textContent=err.message ||"图片无法读取。";}}
+ finally{if(img) img.close();}
+};
+function save(blob,name) {
+ const a=document.createElement("a");a.download=name;a.href=URL.createObjectURL(blob);
+ document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+}
+png.onclick=()=>save(result,"duelist_crest.png");
+zip.onclick=async()=>{
+ const binary=Uint8Array.from(atob("{{BINARY}}"),ch=>ch.charCodeAt(0));
+ save(addCrest(binary,new Uint8Array(await result.arrayBuffer())),"astrbot_plugin_battle_report-{{VERSION}}.zip");
+};
+</script></html>
