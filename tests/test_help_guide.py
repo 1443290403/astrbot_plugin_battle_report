@@ -55,7 +55,7 @@ def test_main_group_help_ends_with_report_guidance(preview):
     assert text.endswith(footer) and text.count(footer) == 1
     assert '/绑定MC 云玩家  → 每人绑定一个 MC ID，各队通用' in text.splitlines()
     assert 'MC 指令不区分大小写' not in text
-    assert '/我的MC' in text and '/MC 云玩家' in text and '/解绑MC 云玩家' in text
+    assert '/我的MC' in text and '/MC 云玩家' in text and '/解绑MC  → 解除自己的 MC ID 绑定' in text.splitlines()
     assert '/帮助 全部' in text and '/帮助 命令' in text
 
 

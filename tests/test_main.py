@@ -4736,6 +4736,34 @@ def test_mc_binding_and_unbinding_are_local_and_deduplicated(plugin_module, tmp_
     assert not obj._mc.mock_calls
 
 
+@pytest.mark.parametrize('command', ['/解绑MC', '/解绑mc  ', '解绑mC', '/解绑Mc'])
+def test_mc_unbind_current_without_name_is_local(plugin_module, tmp_path, command):
+    obj = plugin(plugin_module, tmp_path)
+    obj.db.get_group_chat_type_setting.return_value = '主群'
+    obj.db.get_mc_ids = AsyncMock(side_effect=[['Ice  Player'], []])
+    obj.db.unbind_mc_id = AsyncMock(return_value=True)
+    obj._mc = Mock(spec_set=[])
+    assert asyncio.run(collect(obj.unbind_mc(event(command)))) == ['已解绑 MC「Ice  Player」喵。']
+    obj.db.get_mc_ids.assert_awaited_once_with('10001')
+    assert asyncio.run(collect(obj.unbind_mc(event(command)))) == ['你还没有绑定 MC ID 喵。']
+    obj.db.unbind_mc_id.assert_awaited_once_with('10001', 'Ice  Player')
+    assert not obj._mc.mock_calls
+
+
+def test_mc_unbind_does_not_retry_after_switch_or_fallback_on_invalid_id(plugin_module, tmp_path):
+    obj = plugin(plugin_module, tmp_path)
+    obj.db.get_group_chat_type_setting.return_value = '主群'
+    obj.db.get_mc_ids = AsyncMock(return_value=['原账号'])
+    obj.db.unbind_mc_id = AsyncMock(return_value=False)
+    obj._mc = Mock(spec_set=[])
+    assert '已变化' in asyncio.run(collect(obj.unbind_mc(event('/解绑MC'))))[0]
+    for invalid in ('/解绑MC ""', '/解绑mc "未闭合', '/解绑MC ' + 'x' * 65):
+        assert '已解绑' not in asyncio.run(collect(obj.unbind_mc(event(invalid))))[0]
+    obj.db.get_mc_ids.assert_awaited_once_with('10001')
+    obj.db.unbind_mc_id.assert_awaited_once_with('10001', '原账号')
+    assert not obj._mc.mock_calls
+
+
 @pytest.mark.parametrize('unavailable', ['full', 'cooldown'])
 def test_mc_binding_ignores_query_queue_and_cooldown(plugin_module, tmp_path, unavailable):
     from mc_arena import GROUP_CAPACITY
@@ -4933,9 +4961,9 @@ def test_mc_personal_commands_share_qq_in_another_main_group_without_a_role(plug
     async def run():
         assert '成功' in (await collect(obj.bind_mc(event('/绑定MC 陆枫', group='100'))))[0]
         assert '陆枫' in (await collect(obj.my_mc(event('/我的MC', group='200'))))[0]
-        assert '已解绑' in (await collect(obj.unbind_mc(event('/解绑MC 陆枫', group='200'))))[0]
+        assert '已解绑' in (await collect(obj.unbind_mc(event('/解绑MC', group='200'))))[0]
         obj.db.bind_mc_id.assert_awaited_once_with('10001', '陆枫')
-        obj.db.get_mc_ids.assert_awaited_once_with('10001')
+        assert [call.args for call in obj.db.get_mc_ids.await_args_list] == [('10001',), ('10001',)]
         obj.db.unbind_mc_id.assert_awaited_once_with('10001', '陆枫')
         obj._mc.report.assert_awaited_once_with('陆枫', group=('aiocqhttp', '', '200'))
         obj.db.get_user_by_qq.assert_not_awaited()

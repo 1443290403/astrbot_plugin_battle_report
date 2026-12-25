@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.47.0-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.47.1-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -229,7 +229,7 @@ AstrBot 管理员可在「用户管理」按 QQ、MC ID、战队、角色名或�
 | `/绑定MC 陆枫` | 绑定或切换当前账号，每人限一个 MC ID，各队通用 |
 | `/我的MC` | 查看当前绑定账号的战绩和本月 D.P 走势 |
 | `/MC 陆枫` | 直接查询公开的竞技场账号，无需绑定 |
-| `/解绑MC 陆枫` | 仅当名字与本人的当前绑定一致时解除绑定 |
+| `/解绑MC` | 直接解除本人当前的 MC ID 绑定，所有战队同步生效 |
 
 MC 绑定按全局用户保存，与战报参赛 ID 相互独立。绑定只方便查询，不验证 MC 账号所有权。官机启用这些指令后，通过已关联的原 QQ 使用同一个绑定。自定义平台权限的用户请在允许的指令中勾选以上四项。
 
@@ -579,9 +579,9 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-**可选的原图裁切工具**。需要直接处理自己的卡图时，下载[底纹工具 v1.47.0](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/Pride-and-Soul-1.47.0.zip)，解压后在本地浏览器打开 `Pride-and-Soul.html`。选择完整的 PRIDE AND SOUL 卡图（支持 1280 × 1864、1312 × 1911 及相同比例）。默认采用蓝灰雕刻，也可切换为蓝灰单色或原图彩色。确认预览后即可保存透明 PNG 或生成插件安装包，图片只在本机处理。使用自制安装包后也需要开启「显示背景纹章」才能看到底纹。
+**可选的原图裁切工具**。需要直接处理自己的卡图时，下载[底纹工具 v1.47.1](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/Pride-and-Soul-1.47.1.zip)，解压后在本地浏览器打开 `Pride-and-Soul.html`。选择完整的 PRIDE AND SOUL 卡图（支持 1280 × 1864、1312 × 1911 及相同比例）。默认采用蓝灰雕刻，也可切换为蓝灰单色或原图彩色。确认预览后即可保存透明 PNG 或生成插件安装包，图片只在本机处理。使用自制安装包后也需要开启「显示背景纹章」才能看到底纹。
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.47.0 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.47.0.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.47.1 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.47.1.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
@@ -630,6 +630,10 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.47.1
+
+- 在已开放指令的主群直接发送 `/解绑MC`，无需输入 ID。兼容旧的带名字写法，仅在名字与当前绑定一致时解绑。保留全局用户、角色、参赛 ID 和已同步的对局。
 
 ### v1.47.0
 
