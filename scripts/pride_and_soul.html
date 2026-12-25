@@ -4,16 +4,21 @@
 <title>原画底纹 · 战队对战战报</title>
 <style>
 *{box-sizing:border-box} body{margin:0;padding:5vh 5vw;color:#20354b;background:#f6f3ec;font:16px/1.7 system-ui,sans-serif} main{max-width:960px;margin:auto;padding:clamp(12px,4vw,42px);border:1px solid #beb8aa;background:#fdfaf3;display:grid;grid-template-columns:1fr 1.3fr;gap:28px;align-items:center}
-h1{font:700 32px/1.4 serif;margin:6px 0 24px}small{color:#64748b;letter-spacing:1px}p{margin:12px 0 18px}button,label{border:1px solid #305270;padding:9px 13px;border-radius:6px;cursor:pointer;color:#305270;background:#fffaf0;font-size:15px;line-height:1.5;display:inline-block}
+h1{font:700 32px/1.4 serif;margin:6px 0 24px}small{color:#64748b;letter-spacing:1px}p{margin:12px 0 18px}button,label,select{border:1px solid #305270;padding:9px 13px;border-radius:6px;cursor:pointer;color:#305270;background:#fffaf0;font-size:15px;line-height:1.5;display:inline-block}
 button:not(:disabled){background:#234868;color:white}button:disabled{cursor:default;opacity:.45}input{position:absolute;opacity:0;width:1px;height:1px}label:focus-within,button:focus-visible{outline:2px solid #28558a}#status{font-size:14px;min-height:48px}
 figure{margin:0;display:grid;place-items:center;background:#f8f4ec;aspect-ratio:1.14;border:1px solid #d5cebc;overflow:hidden} canvas{width:100%;height:auto}span{font-size:14px;color:#5c7181}footer{font-size:13px;margin:22px 0 0;color:#586673} @media(max-width:720px){main{grid-template-columns:1fr}body{padding:16px}figure{grid-row:1}}
 </style>
 <main><section><small>战队对战战报　/　v{{VERSION}}</small><h1>原画底纹</h1>
-<p>选择带有 PRIDE AND SOUL 卡名的整张原图。按原比例裁去卡名和效果栏，再让边缘自然淡出。</p>
+<p>选择带有 PRIDE AND SOUL 卡名的整张原图。裁去卡名与效果栏后，直接按原图明暗转色，保留构图和细节。</p>
+<select id="ink" aria-label="底纹样式">
+<option value="engraved">蓝灰雕刻</option>
+<option value="plain">蓝灰单色</option>
+<option value="color">原图彩色</option>
+</select>
 <label>选择原卡图片<input id="pick" type="file" accept="image/png,image/jpeg,image/webp"></label>
 <p id="status" aria-live="polite">支持与示例同版的 JPG、PNG 或 WebP 原图。</p>
 <button id="zip" disabled>下载安装包</button> <button id="png" disabled>保存透明底纹</button>
-<footer>图片在本机处理，全程离线。将生成的 ZIP 上传至 AstrBot 插件管理即可。插件会降低底纹透明度，保留原画色彩。</footer>
+<footer>图片在本机处理，全程离线。将生成的 ZIP 上传至 AstrBot 插件管理即可。纸面四角的花纹保持不变。</footer>
 </section>
 <figure><span id="hint">原画裁切预览</span><canvas id="view" hidden></canvas></figure></main>
 <script>
@@ -22,7 +27,7 @@ const $=id=>document.getElementById(id);
 const pick=$("pick"),message=$("status"),view=$("view"),zip=$("zip"),png=$("png");
 let result=null,serial=0;
 if ("{{BINARY_PRESENT}}" !== "ready") {
-  pick.disabled=true;
+  pick.disabled=$("ink").disabled=true;
   message.textContent="这是源文件，请使用发布包中的离线工具。";
 }
 // Append one local PNG to a prepared plugin archive. Preserve original file offsets.
@@ -97,7 +102,69 @@ function clip(pixels,width,height) {
   }
   return pixels.subarray(low*width*4,high*width*4);
 }
-pick.onchange=async()=>{
+// 只用原图亮度调整墨量，坐标不变。蓝灰色为 #344F70。
+function tint(pixels,width,style) {
+  if(style==="color")return;
+  const height=pixels.length/(4*width);
+  const scale=1040/width;
+  const shade=new Float32Array(width*height);
+  for(let p=0;p<shade.length;p++){
+    const i=p*4;
+    shade[p]=1-(299*pixels[i]+587*pixels[i+1]+114*pixels[i+2])/255000;
+  }
+  const clamp=t=>Math.min(1,Math.max(0,t));
+  const tau=Math.PI*2;
+  // 用邻域亮度控制排线的弯曲幅度，原有像素和轮廓不做变形。
+  let relief;
+  if(style==="engraved"){
+    relief=new Float32Array(width*height);
+    const radius=Math.max(1,Math.round(9/scale));
+    const row=new Float32Array(width);
+    for(let y=0;y<height;y++){
+      let sum=0;
+      for(let x=0;x<width;x++){
+        const next=y+radius,previous=y-radius-1;
+        if(y===0)for(let j=0;j<radius;j++)row[x]+=shade[j*width+x];
+        if(next<height)row[x]+=shade[next*width+x];
+        if(previous>=0)row[x]-=shade[previous*width+x];
+      }
+      for(let i=0;i<radius;i++)sum+=row[i];
+      const rows=Math.min(radius,y)+Math.min(radius,height-1-y)+1;
+      for(let x=0;x<width;x++){
+        if(x+radius<width)sum+=row[x+radius];
+        if(x>radius)sum-=row[x-radius-1];
+        const size=rows*(Math.min(radius,x)+Math.min(radius,width-1-x)+1);
+        relief[y*width+x]=sum/size;
+      }
+    }
+  }
+  const step=Math.max(1,Math.round(1.6/scale));
+  for(let y=0;y<height;y++){
+    const v=y*scale;
+    const dy=4*Math.sin(v/47);
+    for(let x=0;x<width;x++){
+      const p=y*width+x, i=p*4;
+      let density=shade[p];
+      if(style==="engraved"){
+        // 暗部加交叉排线，在高反差细节处减弱纹理，避免盖过眼睛、发丝和甲片。
+        const l=shade[p-Math.min(x,step)], r=shade[p+Math.min(width-1-x,step)];
+        const t=shade[p-width*Math.min(y,step)], b=shade[p+width*Math.min(height-1-y,step)];
+        const d=clamp(density+.57*(density-(l+r+t+b)*.25));
+        const edge=Math.max(density,l,r,t,b)-Math.min(density,l,r,t,b);
+        const u=x*scale;
+        const line=Math.cos(tau*(.43*u+.90*v+9*Math.sin(u/76)+dy+9*relief[p]+.6*d)/4.65);
+        const cross=Math.cos(tau*(.90*u-.43*v+5*Math.sin((u+v)/51)-6*relief[p])/5.15);
+        const mix=.41*clamp((d-.46)/.39);
+        const amount=.77*Math.min(d,1-d)*clamp(1-2.1*edge);
+        density=clamp(d-.035*Math.sin(Math.PI*d)+amount*((1-mix)*line+mix*cross));
+      }
+      pixels[i]=52; pixels[i+1]=79; pixels[i+2]=112;
+      pixels[i+3]=Math.round(pixels[i+3]*density);
+    }
+  }
+}
+
+$("ink").onchange=pick.onchange=async()=>{
  const file=pick.files[0]; if(!file)return;
  const id=++serial;
  png.disabled=zip.disabled=true;result=null;view.hidden=false;$("hint").hidden=true;
@@ -112,12 +179,13 @@ pick.onchange=async()=>{
    const ctx=c.getContext("2d");ctx.drawImage(img,0,0);
    const raw=ctx.getImageData(0,0,width,height);
    const pixels=clip(raw.data,width,height);
+   tint(pixels,width,$("ink").value);
    view.width=width;view.height=pixels.length/(4*width);
    view.getContext("2d").putImageData(new ImageData(pixels,width,view.height),0,0);
    const out=await new Promise(resolve=>view.toBlob(resolve,"image/png"));
    if(id!==serial)return;
    if(!out)throw new Error("无法生成 PNG。");
-   result=out;message.textContent="已保留原画色彩及背景。确认预览后，点击下载安装包。";
+   result=out;message.textContent="预览已更新。可以保存透明底纹或下载安装包。";
    png.disabled=zip.disabled=false;
  }catch(err){if(id===serial){view.hidden=true;$("hint").hidden=false;message.textContent=err.message ||"图片无法读取。";}}
  finally{if(img) img.close();}

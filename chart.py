@@ -69,7 +69,7 @@ def _crest_art(path: Path):
         return None
 
 
-def _draw_crest(image, bounds, *, opacity=0.18):
+def _draw_crest(image, bounds, *, opacity=0.23):
     """只在纸面和单元格底色上叠加原图，保留闪电和背景的明暗差异。"""
     from PIL import Image, ImageChops, ImageColor
 
@@ -336,7 +336,7 @@ def _trend_image(
         legend_right = key_start - round(16 * scale)
 
     if framed:
-        _draw_crest(img, (margin_left, 42, width - margin_right, height - 50), opacity=0.14)
+        _draw_crest(img, (margin_left, 42, width - margin_right, height - 50), opacity=0.17)
     return img
 
 
@@ -449,7 +449,7 @@ def make_mc_image(report, out_path: Path) -> Path:
 
         for i, line in enumerate(notes):
             label(pad, bottom+16+i*30, line, small, _GAMES_INK if report.history.note else _MUTED_INK)
-        _draw_crest(image, (pad, 60, width - pad, height - 60), opacity=0.16)
+        _draw_crest(image, (pad, 60, width - pad, height - 60), opacity=0.20)
         image.save(out_path)
     return out_path.resolve()
 
@@ -736,7 +736,7 @@ def make_ranking_image(
     draw_table(rank_header, shown, rank_widths, rank_fonts, y + team_h, aligns, ranked=True)
     draw.rectangle((margin, y, right, y + team_h + rank_h), outline=_BORDER)
     _draw_crest(img, (margin + 50, paper_margin_y + team_h, right - 50,
-                      y + team_h + rank_h - note_h), opacity=0.15)
+                      y + team_h + rank_h - note_h), opacity=0.19)
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)

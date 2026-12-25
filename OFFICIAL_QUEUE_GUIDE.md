@@ -1,6 +1,6 @@
 # QQ 官方机器人友谊等车使用说明
 
-适用版本：v1.46.2。等车操作仅 `qq_official` / `qq_official_webhook` 群聊可用；“呼叫全体”默认由SnowLuma / OneBot执行。官方端默认仅等车且不执行呼叫全体，其他功能可在“平台默认权限”直接开放；已有连接专属配置优先。音乐等其他插件和SnowLuma普通聊天保持原流程。
+适用版本：v1.46.3。等车操作仅 `qq_official` / `qq_official_webhook` 群聊可用；“呼叫全体”默认由SnowLuma / OneBot执行。官方端默认仅等车且不执行呼叫全体，其他功能可在“平台默认权限”直接开放；已有连接专属配置优先。音乐等其他插件和SnowLuma普通聊天保持原流程。
 
 平台指令配置见[专用指南](PLATFORM_COMMAND_GUIDE.md)。
 

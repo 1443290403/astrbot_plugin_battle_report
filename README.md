@@ -1,6 +1,6 @@
 # 战队对战战报
 
-![版本](https://img.shields.io/badge/版本-1.46.2-brightgreen)
+![版本](https://img.shields.io/badge/版本-1.46.3-brightgreen)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.27.3+-blue)
 
 ## 🌟 插件简介
@@ -152,7 +152,7 @@
 - **该月已结算过**时，末尾多一列「奖金」（共 15 列）；没结算过的月份不显示这列
 - 本战队个人榜图片在主标题下直接显示**战队战绩表**的指标表头。八列依次为总场数、守馆首轮、守馆、踢馆、胜场、负场、胜率和积分。队员排名紧贴战绩表下方，两张表左右对齐。
 - 排行图、战绩卡和独立趋势图统一用暖白纸面、墨蓝字与浅褐分隔线。维多利亚信笺边框由细线连接四角卷叶纹。
-- 个人与战队战绩、排行、MC 战绩和独立趋势图支持彩色原画底纹，保留原图的色彩、闪电和背景。每张图只印一枚纹章，内嵌趋势图保持清爽。安装包已内置去框、去字并柔化边缘的彩色底纹，安装后直接生效。素材缺失时仍可正常出图。
+- 个人与战队战绩、排行、MC 战绩和独立趋势图内置蓝灰色雕刻纹章，沿用原图构图和闪电细节。纹章本身没有花边，纸面保留原有四角卷叶纹。每张图只印一枚，内嵌趋势图不重复叠印。素材缺失时仍可正常出图。
 - 排行图的队员名和总积分用粗体，前三名用金、银、铜色排名数字。战绩卡的综合列用淡米色突出，内嵌趋势图沿用卡片纸面。
 - 末尾可加月份，如 `/排行 七月`
 - 配置点评人格后，榜单发出后会附上简短的一段点评，不带标题；本队个人榜、全战队个人榜、队伍对战记录都支持，图片或文字展示均可。
@@ -571,9 +571,9 @@ a队踢馆b队
 
 ## 📦 安装说明
 
-**可选的原图裁切工具**。内置底纹经过图像编辑，部分线条和光效与原卡有差异。需要直接裁切自己的卡图时，下载[原画底纹工具 v1.46.2](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/Pride-and-Soul-1.46.2.zip)，解压后在本地浏览器打开 `Pride-and-Soul.html`。选择完整的 PRIDE AND SOUL 卡图（支持 1280 × 1864、1312 × 1911 及相同比例），检查裁切预览后点「下载安装包」。图片仅在本机处理，生成的插件 ZIP 已包含底纹。可另存 PNG 以便后续更新时复用。
+**可选的原图裁切工具**。需要直接处理自己的卡图时，下载[底纹工具 v1.46.3](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/Pride-and-Soul-1.46.3.zip)，解压后在本地浏览器打开 `Pride-and-Soul.html`。选择完整的 PRIDE AND SOUL 卡图（支持 1280 × 1864、1312 × 1911 及相同比例）。默认采用蓝灰雕刻，也可切换为蓝灰单色或原图彩色。确认预览后即可保存透明 PNG 或生成插件安装包，图片只在本机处理。
 
-在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.46.2 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.46.2.zip)
+在 AstrBot 插件管理中上传 ZIP。包内根目录直接包含 `metadata.yaml` 和 `main.py`。[直接下载 v1.46.3 安装包](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/astrbot_plugin_battle_report-1.46.3.zip)
 
 1. 将本目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`
 2. 重启 AstrBot，在管理面板启用插件
@@ -621,6 +621,11 @@ a队踢馆b队
 由 `requirements.txt` 自动安装，无需手动处理。
 
 ## 📝 更新日志
+
+### v1.46.3
+
+- 从 v1.46.2 的彩色底纹直接转为蓝灰单色，按明暗加入雕刻排线，保留原有构图、人物和白龙的细节。只调整纹章及其显示深浅，纸面四角的花纹不变。
+- [纹章预览](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/crest-preview-1.46.3.png) · [个人战绩样图](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/record-preview-1.46.3.png) · [排行样图](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/ranking-preview-1.46.3.png) · [MC 战绩样图](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/mc-preview-1.46.3.png) · [趋势样图](https://raw.githubusercontent.com/1443290403/astrbot_plugin_battle_report/refs/heads/install-packages/trend-preview-1.46.3.png)
 
 ### v1.46.2
 
