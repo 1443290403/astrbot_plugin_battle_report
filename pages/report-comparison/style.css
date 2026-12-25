@@ -88,3 +88,32 @@ body:has(#mc-view:not([hidden]), #management-view:not([hidden])) {padding-inline
 .member-ids {display:grid;grid-template-columns:48px minmax(0,1fr);align-items:baseline;gap:8px;margin-top:8px}
 .member-ids .management-tags {margin-top:0;min-width:0}
 .member-ids .management-tag {min-width:0;max-width:100%}
+
+/* 全局用户目录 */
+.directory-user {border-top:1px solid var(--line);overflow-wrap:anywhere}
+.directory-user summary {
+  list-style:none;display:grid;width:100%;align-items:center;gap:18px;
+  grid-template-columns:1.2fr 1fr 1.4fr 100px 86px;padding:16px 12px;color:var(--ink)
+}
+.directory-user summary::-webkit-details-marker {display:none}
+.directory-user summary:hover,.directory-user[open] summary {background:var(--bg)}
+.directory-user summary > * {min-width:0}
+.directory-user small {display:block;font-variant-numeric:tabular-nums}
+.directory-mc span,.directory-role strong {white-space:pre-wrap}
+.directory-teams,.directory-role > div:first-child {display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.directory-team {font-size:12px;line-height:1.6;font-weight:600;color:var(--accent);background:var(--accent-light);padding:2px 9px;border-radius:5px;max-width:100%}
+.directory-toggle {font-size:12px;font-weight:600;color:var(--accent);text-align:right;white-space:nowrap}
+.directory-toggle::after {content:'';display:inline-block;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);width:6px;height:6px;margin:0 3px 3px 10px}
+.directory-user[open] .directory-toggle::after {transform:rotate(225deg);margin-bottom:0}
+.directory-user:not([open]) .directory-toggle span:last-child,.directory-user[open] .directory-toggle span:first-child {display:none}
+.directory-profile {padding:6px 20px 12px;border-left:3px solid var(--accent-light)}
+.directory-profile h3 {font-size:13px;margin:14px 0 6px}
+.directory-role {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
+.directory-role .member-ids {margin-top:0}
+@media(max-width:780px) {
+  .directory-user summary {grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;padding:14px 6px}
+  .directory-user summary > .hint {grid-column:1}
+  .directory-teams {grid-column:1/-1}
+  .directory-profile {padding:2px 10px 8px}
+  .directory-role {grid-template-columns:minmax(0,1fr);gap:6px}
+}

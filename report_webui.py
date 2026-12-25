@@ -455,6 +455,7 @@ class ComparisonWebUI:
                      ('accounts/<account_id>',self.account_update,['POST']),
                      ('management/superpre', self.superpre_status, ['GET']),
                      ('management/mc-battles', self.management_mc_battles, ['GET']),
+                     ('management/users', self.management_users, ['GET']),
                      ('management/teams',self.management_teams,['GET']),('management/teams',self.management_team_save,['POST']),
                      ('management/members',self.management_members,['GET']),('management/members',self.management_member_save,['POST']),
                      ('management/official-sync', self.management_official_sync, ['POST']),
@@ -808,6 +809,7 @@ class ComparisonWebUI:
 
     async def management_teams(self):return await self.respond(self.management.teams)
     async def management_team_save(self):return await self.respond(self.management.team_save)
+    async def management_users(self):return await self.respond(self.management.users)
     async def management_members(self):return await self.respond(self.management.members)
     async def management_member_save(self):return await self.respond(self.management.member_save)
     async def management_official_sync(self):return await self.respond(self.management.official_sync)

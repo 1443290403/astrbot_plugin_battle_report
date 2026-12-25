@@ -4563,7 +4563,7 @@ def test_comparison_page_registers_on_constructor_and_stops_before_database(plug
     monkeypatch.setattr(plugin_module,'StarTools',SimpleNamespace(get_data_dir=lambda:tmp_path))
     context=SimpleNamespace(register_web_api=lambda *entry:routes.append(entry),registered_web_apis=routes)
     obj=plugin_module.BattleReportPlugin(context,{})
-    assert obj._comparison_webui is not None and len(routes)==31
+    assert obj._comparison_webui is not None and len(routes)==32
     assert all(r[0].startswith('/astrbot_plugin_battle_report/comparison/') for r in routes)
     assert obj.db is None and not obj.db_ready
     obj.db=SimpleNamespace(close=AsyncMock())
@@ -4722,16 +4722,16 @@ def test_mc_binding_and_unbinding_are_local_and_deduplicated(plugin_module, tmp_
 
     replies = asyncio.run(collect(obj.bind_mc(ev)))
     assert len(replies) == 1 and '绑定成功' in replies[0]
-    obj.db.bind_mc_id.assert_awaited_once_with('KC', '10001', 'MiXeD  Name')
+    obj.db.bind_mc_id.assert_awaited_once_with('10001', 'MiXeD  Name')
     assert '已绑定' in asyncio.run(collect(obj.bind_mc(ev)))[0]
     assert '已解绑' in asyncio.run(collect(obj.unbind_mc(event('/解绑Mc "MiXeD  Name"'))))[0]
-    obj.db.unbind_mc_id.assert_awaited_once_with('KC', '10001', 'MiXeD  Name')
+    obj.db.unbind_mc_id.assert_awaited_once_with('10001', 'MiXeD  Name')
     for invalid in ('/绑定MC', '/绑定MC ' + 'a' * 65):
         assert '请用' in asyncio.run(collect(obj.bind_mc(event(invalid))))[0]
     assert obj.db.bind_mc_id.await_count == 2
     switched = asyncio.run(collect(obj.bind_mc(event('/绑定mC 陆枫'))))
     assert switched == ['你的 MC ID 已切换为「陆枫」，用 /我的MC 查询喵。']
-    obj.db.bind_mc_id.assert_awaited_with('KC', '10001', '陆枫')
+    obj.db.bind_mc_id.assert_awaited_with('10001', '陆枫')
     obj.db.get_mc_ids.assert_not_awaited()
     assert not obj._mc.mock_calls
 
@@ -4756,7 +4756,7 @@ def test_mc_binding_ignores_query_queue_and_cooldown(plugin_module, tmp_path, un
             await obj._mc.report('陆枫', group=group)
         replies = await collect(obj.bind_mc(event('/绑定mc 陆枫')))
         assert len(replies) == 1 and '绑定成功' in replies[0]
-        obj.db.bind_mc_id.assert_awaited_once_with('KC', '10001', '陆枫')
+        obj.db.bind_mc_id.assert_awaited_once_with('10001', '陆枫')
         obj._mc._request.assert_not_awaited()
         await obj._mc.close()
 
@@ -4780,7 +4780,7 @@ def test_mc_public_lookup_and_current_id_with_text_fallback(plugin_module, tmp_p
     out = asyncio.run(collect(obj.my_mc(event('/我的Mc'))))
     assert out[0] == '正在查询 MC 竞技场，请稍候喵。'
     assert len(out) == 2 and 'D.P' in out[1] and '胜率' in out[1]
-    obj.db.get_mc_ids.assert_awaited_once_with('KC', '10001')
+    obj.db.get_mc_ids.assert_awaited_once_with('10001')
     assert [c.args[0] for c in obj._mc.report.await_args_list] == ['Ice  Player', 'Ice']
     assert '/绑定MC' in asyncio.run(collect(obj.my_mc(event('/我的MC 2'))))[0]
     assert obj._mc.report.await_count == 2
@@ -4813,7 +4813,7 @@ def test_mc_mapped_official_uses_verified_qq_and_main_group_only(plugin_module, 
     obj.db.get_mc_ids.assert_not_awaited()
     obj.db.get_official_identity.return_value = {'qq_id': '12345'}
     assert '/绑定MC' in asyncio.run(collect(obj.my_mc(ev)))[0]
-    obj.db.get_mc_ids.assert_awaited_once_with('KC', '12345')
+    obj.db.get_mc_ids.assert_awaited_once_with('12345')
 
 
 def test_mc_default_upgrade_respects_manual_permissions(plugin_module, tmp_path):
@@ -4917,3 +4917,27 @@ def test_mc_bare_usage_and_debug_routing_are_local(plugin_module, tmp_path, capl
     assert "command=MC" in caplog.text and "selected=False" in caplog.text
     assert "SecretName" not in caplog.text
     assert not obj._mc.mock_calls
+
+
+def test_mc_personal_commands_share_qq_in_another_main_group_without_a_role(plugin_module, tmp_path):
+    obj = plugin(plugin_module, tmp_path)
+    obj.db.get_group_home.side_effect = lambda gid: {'100':'KC', '200':'ATS'}[gid]
+    obj.db.get_group_chat_type_setting.return_value = '主群'
+    obj.db.bind_mc_id = AsyncMock(return_value=plugin_module.MCBindingResult.CREATED)
+    obj.db.get_mc_ids = AsyncMock(return_value=['陆枫'])
+    obj.db.unbind_mc_id = AsyncMock(return_value=True)
+    obj.db.get_user_by_qq = AsyncMock(side_effect=AssertionError('不需要本队角色'))
+    obj._mc = SimpleNamespace(has_report=lambda name: True,
+                              report=AsyncMock(side_effect=plugin_module.MCError('测试回执')))
+
+    async def run():
+        assert '成功' in (await collect(obj.bind_mc(event('/绑定MC 陆枫', group='100'))))[0]
+        assert '陆枫' in (await collect(obj.my_mc(event('/我的MC', group='200'))))[0]
+        assert '已解绑' in (await collect(obj.unbind_mc(event('/解绑MC 陆枫', group='200'))))[0]
+        obj.db.bind_mc_id.assert_awaited_once_with('10001', '陆枫')
+        obj.db.get_mc_ids.assert_awaited_once_with('10001')
+        obj.db.unbind_mc_id.assert_awaited_once_with('10001', '陆枫')
+        obj._mc.report.assert_awaited_once_with('陆枫', group=('aiocqhttp', '', '200'))
+        obj.db.get_user_by_qq.assert_not_awaited()
+
+    asyncio.run(run())

@@ -486,7 +486,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.46.4")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.47.0")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -2274,13 +2274,13 @@ class BattleReportPlugin(Star):
 
     @filter.command("绑定MC", alias=_letter_aliases("绑定", "MC"))
     async def bind_mc(self, event: AstrMessageEvent):
-        """绑定或切换本人在本队的 MC ID，仅主群可用。"""
+        """绑定或切换本人的全局 MC ID，仅主群可用。"""
         async for result in self._mc_command(event, "绑定MC"):
             yield result
 
     @filter.command("解绑MC", alias=_letter_aliases("解绑", "MC"))
     async def unbind_mc(self, event: AstrMessageEvent):
-        """解除本人在本队的当前 MC ID 绑定。"""
+        """解除本人的全局 MC ID 绑定。"""
         async for result in self._mc_command(event, "解绑MC"):
             yield result
 
@@ -2305,7 +2305,7 @@ class BattleReportPlugin(Star):
                         f"当前连接未开放 /{command}。请管理员在战报插件「{location} → 允许的指令」"
                         f"勾选「{command}」并保存喵。")
                 return
-            err, home = await self._require_home(event, main_only=True)
+            err, _ = await self._require_home(event, main_only=True)
             if err:
                 yield event.plain_result(err)
                 return
@@ -2325,7 +2325,7 @@ class BattleReportPlugin(Star):
                 if payload and payload != "1":
                     yield event.plain_result("用 /我的MC 查看当前绑定的账号，切换账号请发 /绑定MC 名字 喵。")
                     return
-                names = await self.db.get_mc_ids(home, owner)
+                names = await self.db.get_mc_ids(owner)
                 if not names:
                     yield event.plain_result("你还没有绑定 MC ID，请先发 /绑定MC 名字 喵。")
                     return
@@ -2340,12 +2340,12 @@ class BattleReportPlugin(Star):
                     yield event.plain_result(f"请用 /{command} 名字，MC ID 限 1 至 64 个可见字符喵。")
                     return
                 if command == "解绑MC":
-                    removed = await self.db.unbind_mc_id(home, owner, name)
+                    removed = await self.db.unbind_mc_id(owner, name)
                     message = f"已解绑 MC「{name}」喵。" if removed else f"你没有绑定 MC「{name}」喵。"
                     yield event.plain_result(message)
                     return
                 if command == "绑定MC":
-                    result = await self.db.bind_mc_id(home, owner, name)
+                    result = await self.db.bind_mc_id(owner, name)
                     if result == MCBindingResult.SWITCHED:
                         message = f"你的 MC ID 已切换为「{name}」"
                     elif result == MCBindingResult.CREATED:

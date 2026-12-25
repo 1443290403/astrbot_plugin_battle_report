@@ -53,7 +53,7 @@ def test_main_group_help_ends_with_report_guidance(preview):
     text = render_group_help('主群', 'a队', preview=preview)
     footer = '本群可以查询；提交、改错和删除流程请看 /帮助 战报群。'
     assert text.endswith(footer) and text.count(footer) == 1
-    assert '/绑定MC 云玩家  → 每人每队绑定一个 MC ID' in text.splitlines()
+    assert '/绑定MC 云玩家  → 每人绑定一个 MC ID，各队通用' in text.splitlines()
     assert 'MC 指令不区分大小写' not in text
     assert '/我的MC' in text and '/MC 云玩家' in text and '/解绑MC 云玩家' in text
     assert '/帮助 全部' in text and '/帮助 命令' in text

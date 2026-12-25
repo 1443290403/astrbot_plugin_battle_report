@@ -119,6 +119,8 @@ def test_export_sent_migration_can_replay_after_column_was_added(column_present)
     async def execute(sql, params=()):
         statements.append((sql, params))
     async def fetchone():
+        if 'GET_LOCK' in statements[-1][0]:
+            return (1,)
         return (18,) if 'MAX(version)' in statements[-1][0] else (int(column_present),)
     cur = SimpleNamespace(execute=execute, fetchone=fetchone)
     conn = SimpleNamespace(cursor=lambda *a: Context(cur))
@@ -127,7 +129,7 @@ def test_export_sent_migration_can_replay_after_column_was_added(column_present)
     asyncio.run(db._init_schema())
     alter = [sql for sql, _ in statements if 'ALTER TABLE matches ADD COLUMN export_sent' in sql]
     assert len(alter) == (0 if column_present else 1)
-    assert statements[-1][1] == (SCHEMA_VERSION,)
+    assert statements[-2][1] == (SCHEMA_VERSION,) and 'RELEASE_LOCK' in statements[-1][0]
     assert any('information_schema.columns' in sql.lower() and params == ('matches', 'export_sent')
                for sql, params in statements)
 

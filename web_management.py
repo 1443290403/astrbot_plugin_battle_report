@@ -1,4 +1,4 @@
-"""AstrBot 后台管理员专用的战队、队员管理和 MC 对局查询。"""
+"""AstrBot 后台管理员专用的用户、战队、队员管理和 MC 对局查询。"""
 import asyncio
 import re
 from datetime import datetime, timezone
@@ -107,6 +107,12 @@ class WebManagement:
             self.ui.log.exception('网页管理员授权已保存，密码账号同步失败')
             return dict(updated=True,accounts_ready=False,message='管理员名单已保存，网页账号暂未同步，请稍后重试喵。')
         return dict(updated=True,accounts_ready=True,message='管理员名单已保存，网页账号已同步喵。')
+
+    async def users(self, request):
+        db = self.db()
+        keyword, offset, limit = self.page(request)
+        result = await db.get_webui_users(keyword, offset, limit)
+        return dict(result, offset=offset, limit=limit)
 
     async def members(self, request):
         db=self.db();keyword,offset,limit=self.page(request)

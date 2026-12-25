@@ -12,6 +12,7 @@ MASTER={'Authorization':'Bearer test-master'}
 
 
 def prepare(site):
+    site.db.get_webui_users=AsyncMock(return_value=dict(total=1,records=[dict(id="1",owner_id="20000001",roles=[])]))
     site.db.get_webui_mc_battles=AsyncMock(return_value=dict(total=0,records=[]))
     site.db.get_webui_teams=AsyncMock(return_value=dict(total=1,records=[dict(team='a队',admins=['20000001'],groups=[],member_count=1,player_count=1)]))
     site.db.get_webui_members=AsyncMock(return_value=dict(total=1,records=[dict(id='1',name='云 玩家',qq_id='20000001',players=['示例 ID'],mc_ids=['Ice  Player'])]))
@@ -21,7 +22,7 @@ def prepare(site):
     site.db.set_webui_player_owner=AsyncMock()
 
 
-@pytest.mark.parametrize('method,suffix',[('GET','mc-battles'),('GET','teams'),('POST','teams'),('GET','members'),('POST','members'),('GET','players'),('POST','players')])
+@pytest.mark.parametrize('method,suffix',[('GET','users'),('GET','mc-battles'),('GET','teams'),('POST','teams'),('GET','members'),('POST','members'),('GET','players'),('POST','players')])
 def test_management_is_core_admin_only_even_for_same_team_and_invalid_payload(site,method,suffix):
     prepare(site)
     async def run():
@@ -30,7 +31,7 @@ def test_management_is_core_admin_only_even_for_same_team_and_invalid_payload(si
             token=await team_login(site,client)
             response=await client.request(method,TEAM+suffix,headers={'Authorization':'Bearer '+token},params={'team':'a队'},json={'role':'master','qq':'20000001'} if method=='POST' else None)
             assert response.status_code==403,response.text
-            for name in ['get_webui_mc_battles','get_webui_teams','get_webui_members','get_webui_players','set_team_admins','save_webui_member','set_webui_player_owner']:
+            for name in ['get_webui_users','get_webui_mc_battles','get_webui_teams','get_webui_members','get_webui_players','set_team_admins','save_webui_member','set_webui_player_owner']:
                 getattr(site.db,name).assert_not_awaited()
         await site.close()
     asyncio.run(run())
@@ -40,11 +41,12 @@ def test_core_management_reads_writes_and_automatic_password_accounts(site):
     prepare(site)
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=site.app),base_url='https://test') as client:
-            for suffix in ['teams','members','players']:
+            for suffix in ['users','teams','members','players']:
                 result=await client.get(BASE+suffix,headers=MASTER,params=dict(team='a队',keyword='示例 ID',offset=30,limit=30))
                 assert result.status_code==200 and result.json()['total']==1
                 if suffix=='members':
                     assert result.json()['records'][0]['mc_ids']==['Ice  Player']
+            site.db.get_webui_users.assert_awaited_once_with('示例 ID',30,30)
             site.db.get_webui_members.assert_awaited_once_with('A队','示例 ID',30,30)
             result=await client.post(BASE+'teams',headers=MASTER,json=dict(team='a队',qqs=['20000001','20000001'],expected=[]))
             assert result.status_code==200 and result.json()['accounts_ready']

@@ -1,6 +1,6 @@
 # 战队对战战报插件 —— 需求文档（REQUIREMENTS.md）
 
-> 对应版本：`1.46.4`｜数据库 `SCHEMA_VERSION = 28`｜每人每队一个 MC ID
+> 对应版本：`1.47.0`｜数据库 `SCHEMA_VERSION = 29`｜全局用户、战队角色与参赛 ID
 > 代码基准：本目录（`battle-report/`）当前工作区
 
 ---
@@ -152,7 +152,9 @@ main.py                    命令入口 / 权限 / 平台消息收发 / 编排
 | **group_home** | `group_id`, `home_team`, `created_at` | 群 → 主体战队绑定 |
 | **group_ban** | `group_id`, `banned`, `created_at` | 群级功能开关 |
 | **group_chat_type** | `group_id`, `chat_type` | 群属性，缺省友谊群 |
-| **users** | `id`, `home_team`, `name`, `qq_id`, `created_at` | 角色。`UNIQUE(home_team, name)` |
+| **accounts** | `id`, `owner_id` 唯一，`created_at` | 全局用户。SnowLuma 和已验证的官机取原 QQ，其他 MC 平台保留适配器前缀。与网页密码账号分开 |
+| **account_role_history** | `account_id`, `user_id`, `home_team`, `name`, `players`, `detached_at` | 解除关联时的原始角色与参赛 ID 快照，不作为权限依据 |
+| **users** | `id`, `home_team`, `name`, `qq_id`, `account_id`, `created_at` | 战队角色，未认领时 account_id 为 NULL。`UNIQUE(home_team, name)` |
 | **official_user_accounts** | appid、openid、user_id、qq_id、created_at | 已验证的官方身份；原用户外键，AppID 内 OpenID/QQ 各唯一 |
 | **official_link_requests** | token_hash、home_team、appid、openid、user_id、owner_qq、expires_at、created_at | 10分钟一次性确认请求，只存码的哈希 |
 | **official_group_accounts** | appid、openid、group_id、created_at | 已配对的官机群和数字 QQ 群，AppID 内 OpenID、QQ群号各唯一，读取时验证群仍有战队设置 |
@@ -162,11 +164,12 @@ main.py                    命令入口 / 权限 / 平台消息收发 / 编排
 | **mc_profiles** | `username` 主键 | 最近成功同步的 D.P、排名、累计场次、胜负、胜率、同步月份、月场次、历史总数、待复查标志、版本和更新时间 |
 | **mc_battles** | `battle_key` 主键，`(usernamea,usernameb,end_time)` 唯一键 | 双方原始账号、UTC 开始及结束时间（微秒）、胜者、双方比分和赛后 D.P，时间索引 `idx_mc_time(start_time,end_time)` |
 | **mc_player_battles** | `(username,month_start,battle_key)` 主键 | 个人已同步月度范围，外键关联公开对局。按北京时间对局开始月份归档 |
-| **mc_bindings** | `(home_team, owner_id)` 主键 | 每人每队一个当前 MC ID，ID 与用户标识保留大小写。不同用户可独立绑定同一 MC ID |
+| **mc_bindings_v28** | `(home_team, owner_id)` 主键 | 升级时以原子换名保存原表，仅备份 |
+| **mc_bindings** | `account_id` 主键，外键指向 accounts.id | 每个全局用户一个当前 MC ID，ID 与用户标识保留大小写。不同用户可独立绑定同一 MC ID |
 | **mc_bindings_v26_extra** | `(home_team, owner_id, mc_id)` 主键 | 仅迁移旧版多账号时创建，保留未选中的绑定及原始时间，不参与日常读写 |
 | **schema_version** | `version` | 迁移游标，单行 |
 
-**关系：** `matches 1─N duels`；`player_ids.user_id → users.id`；`player_ids` 同时充当"参赛ID池"和"绑定关系"两张脸的单一表。
+**关系：** `accounts.id ← users.account_id`， `matches 1─N duels`；`player_ids.user_id → users.id`；`player_ids` 同时充当"参赛ID池"和"绑定关系"两张脸的单一表。
 
 ### 4.2 迁移史（`database._init_schema`，按 `current < N` 顺序执行）
 
@@ -197,6 +200,7 @@ main.py                    命令入口 / 权限 / 平台消息收发 / 编排
 | v26 | 为 mc_battles 增加 idx_mc_time，先验证索引是否已存在，可重放，不更改对局、同步进度或绑定 |
 | v27 | 检测旧主键是否包含 mc_id。每个战队、用户按 created_at 降序选最新绑定，同秒选 mc_id 二进制排序最后一项。先备份其余旧行至 mc_bindings_v26_extra，再移除已备份行并收紧主键。重放不恢复已解绑或被替换的旧 ID |
 | v28 | 根据已有胜负场数重算 MC 累计场次和胜率，按已同步月份有胜者的对局重算月场次。保留原始行和上游分页总数，旧表的 athletic_draw 字段固定写 0。可重复执行，无需联网 |
+| v29 | 多个实例通过同库命名锁串行升级。按已有非空角色 QQ 与 MC owner_id 去重建 accounts，回填 users.account_id。没有同队重复归属时增加唯一键 (account_id,home_team)。旧库有重复时保留原角色，继续按队加锁检查新关联。只迁移旧表，按原用户取最新 MC ID，同秒按 MC ID 二进制降序第一项。新旧表原子切换后即使版本号未写入也不会重放旧绑定。保留 v26 多账号备份。 |
 
 > ⚠️ **写迁移的坑**（已在 v14 踩过）：MySQL 不允许 `UPDATE duels` 的子查询里直接 `SELECT FROM duels`（错误 1093）。必须把子查询包成派生表 `(…) r1` 强制物化，否则 `initialize()` 抛异常 → 全插件报"数据库未连接"。
 >
@@ -609,7 +613,12 @@ v1.31.1：设置管理员成功后同步密码账号；DB就绪后用`get_team_a
 
 **后台队伍／队员管理（v1.32.0，F-49）：** 新增六个comparison/management核心插件API：teams、members、players各GET/POST，由原SDK认证后require_master先于解析参数／读写DB执行。战队密码或QQ码会话均403，不因当前QQ是本队管理员或前端role字段放行。两Tab默认hidden，options只在role严格等于master时显示，切身份清空资料／弹窗与表单，generation丢弃旧异步结果；管理Tab隐藏战报筛选／选择／外侧分页，返回时恢复原布局，不将管理查询送往云端。
 
-「队员管理」在参赛 ID 下方单独显示 MC ID。管理员接口 `GET comparison/management/members` 每个角色返回 `mc_ids` 数组。按当前页非空 QQ 与当前战队一次批量读取 `mc_bindings`，只返回当前唯一绑定，保留大小写和内部空格。未关联 QQ 或未绑定时返回空数组。改绑 QQ 仅改变该角色展示的账号，不迁移原 QQ 的绑定。页面用纯文本只读展示，不调用 MC 外部接口，原有参赛 ID 编辑范围不变。
+**全局用户管理（v1.47.0）**。仅 AstrBot 核心管理员可访问 `GET comparison/management/users` 和「用户管理」标签。按全局用户分页，支持 QQ、MC ID、战队、角色名及参赛 ID 搜索，展开一行展示当前角色及其 ID、已验证的 OpenID、历史关联。界面使用纯文本，切换身份后清空。保持战队级统计、权限、官机归属校验和命令入口。
+
+- 同一 QQ 跨队复用同一用户，队内最多一个角色。认领角色、绑定本人参赛 ID、管理员关联 QQ 或绑定 MC 成功才写入全局用户。未认领角色、无主参赛 ID、管理员授权、排表、提交战报与各类查询不创建用户。不按同名合并。
+- 角色改绑或清空 QQ 时，在同一事务中保留原用户的战队、原角色名、参赛 ID 与解除时间，并撤销该角色的官机关联。原用户的 MC 绑定不转移。只记录升级后解除的关联，不推断真实离队时间。
+
+「队员管理」在参赛 ID 下方单独显示 MC ID。管理员接口 `GET comparison/management/members` 每个角色返回 `mc_ids` 数组。按当前页非空 QQ 批量读取 `accounts` 和 `mc_bindings`，只返回当前唯一绑定，保留大小写和内部空格。未关联 QQ 或未绑定时返回空数组。改绑 QQ 仅改变该角色展示的账号，不迁移原 QQ 的绑定。页面用纯文本只读展示，不调用 MC 外部接口，原有参赛 ID 编辑范围不变。
 
 战队目录独立聚合group_home/users/player_ids/team_admins/matches中非空归属／双方，涵盖只有管理员或角色的队伍；不修改原战队查询与统计口径。COUNT与LIMIT前搜索，绑定群／用途／禁用只读。管理员名单沿用覆盖式set_team_admins，传expected旧名单在原身份锁内核验；同步密码失败单独提示，保留已保存授权和原密码。角色搜索限定home_team并匹配名／QQ／关联ID，ID精确保留内部空格，JSON角色ID字符串避免JS精度丢失。角色新增拒绝本队同名／重复非空QQ，编辑同事务核验原name+qq，改名保留关联，QQ变化在同一事务删除该角色官方关联及待确认请求，失败全部回滚；不改team_admins授权。绑定仅本队已有player_ids，校验目标本队角色及expected_owner，转绑界面确认，不新造ID／删除角色／删除或改写历史战报。所有身份写入复用_identity_cursor并发锁，已有QQ命令与网页互斥，名称／QQ／分页有边界，SQL均参数化；搜索采用LOCATE按字面子串处理百分号等字符。
 
@@ -635,7 +644,7 @@ v1.31.1：设置管理员成功后同步密码账号；DB就绪后用`get_team_a
 - 四个入口统一使用 `_require_home(main_only=True)`。先检查禁群、战队、主群属性，再读取绑定或访问 MC。QQ 官方端可继承已配对群的设置，个人操作只取已验证的原 QQ。非 QQ 平台将适配器名加入用户标识。绑定仅用于个人快捷查询，不能作为账号归属证明，不参与本地角色聚合或权限判断。
 - 切换成功后回复“你的 MC ID 已切换为「新账号」，用 /我的MC 查询喵。”
 - `/MC` 和 `/我的MC` 命中缓存时直接返回结果，队列满或限流仍提示原因。普通查询进度提示统一为“正在查询 MC 竞技场，请稍候喵。”
-- 每人每队最多绑定一个账号。`single_name` 保留大小写和内部空格，长度 1 至 64 个可见字符。使用 `bind_mc_id` 单条原子写入，依靠 `(home_team, owner_id)` 主键限制并发。新绑定返回成功，重复提交同名不改时间，换名直接切换并刷新绑定时间，无需先解绑。解绑要求战队、本人和当前 MC ID 同时匹配。切换和解绑均不改竞技资料、对局或参赛 ID。
+- 每个全局用户最多绑定一个账号。`single_name` 保留大小写和内部空格，长度 1 至 64 个可见字符。使用 `bind_mc_id` 在同一事务内建号和写入，依靠唯一 owner_id 和 account_id 主键限制并发。新绑定返回成功，重复提交同名不改时间，换名直接切换并刷新绑定时间，无需先解绑。解绑要求本人和当前 MC ID 同时匹配。切换和解绑均不改竞技资料、对局或参赛 ID。
 - `/我的MC` 仅查询当前账号，兼容旧参数 1，其他页码提示正确用法。查不到账号时仍保留绑定。公开查询无需绑定。
 - 参照 [MyCard 服务端](https://github.com/mycard/ygopro-arena-revive/blob/aef690fdd42cff1b04570a15a7c43c0805395b01/src/app.service.ts#L1484-L1610) 与 [官方战绩页](https://github.com/mycard/ygopro-arena-web/blob/301f9b722a1fc670c20d894e9e7521bd908575e4/src/components/Profile.vue#L22-L49)。`user` 使用 `pt`、`arena_rank` 和 `athletic_*`。累计和本月胜率都按胜场 ÷（胜场 + 负场）计算，零场显示「—」。竞技记录为空、无排名且仅有默认 1000 分时提示未查到。
 - MC 战绩图表格仅显示统计周期、胜场、负场和胜率，文字回退使用同一份统计。顶部只显示一次数据时间，移除时区、平局和赛后积分说明。保留无对局和同步失败提示。
@@ -662,7 +671,7 @@ v1.31.1：设置管理员成功后同步密码账号；DB就绪后用`get_team_a
 - **仅战报群可提交**。`/发送` 保留旧别名、引用、批量和踢馆，设置缺项时给出开通路径。v1.38.0 起，自动提交识别群成员直接发送的单份纯文本战报，并按当前群属性和战队绑定收取。其他群用途的纯文本候选静默交回消息分发。
 - 战队或属性设置成功后立即发送对应流程；超管先设置属性但尚未绑定战队时，仍提示剩余步骤。
 - 默认 `/帮助` 不要求开通，只展示当前用途的流程；无属性时直接显示友谊群流程，不显示默认、未设置或未绑定状态，不附带开通步骤。`/帮助 全部` 分条发三类流程；`/帮助 友谊群|战报群|主群` 只读预览；`/帮助 设置` 看开通步骤；`/帮助 命令` 保留旧索引；`/帮助 超管` 保留管理索引。
-- 主群流程与预览均在通用帮助导航后，以引导前往战报群的提示收尾。MC 部分保留四条指令，绑定说明只写每人每队绑定一个 MC ID，省略重复的大小写提示。
+- 主群流程与预览均在通用帮助导航后，以引导前往战报群的提示收尾。MC 部分保留四条指令，绑定说明只写每人绑定一个 MC ID，各队通用，省略重复的大小写提示。
 - 帮助读取数据库失败时提示状态暂不可读并提供通用流程，不能把数据库错误说成“本群未绑定”；群禁用仍拦帮助。
 - 设置权限维持超管任意群、本队管理员本队；普通 QQ 群角色不单独提供这两项设置权限，重绑仍要求管理两队。
 
@@ -972,7 +981,7 @@ year = now.year - 1 if month > now.month else now.year
 | **F-40** | `/等车ID 角色或参赛ID`、`/确认关联 确认码`、`/解除官方关联` | request_official_link / confirm_official_link / revoke_official_links / _identity_qq | 原 QQ 确认 OpenID 对原用户的关联；两端同一原 QQ 身份和已有全部插件权限；保留原 QQ/角色/参赛 ID，支持即时撤销，不信任旧 JSON 展示关联 | M-02、M-03、M-10 | official_user_accounts / official_link_requests；schema v20 |
 | **F-41** | QQ群命令与默认对话隔离 | OfficialQueueFilter / official_queue_cmd / command_guard | 群内斜杠命令及已注册裸命令不回落默认LLM；保留插件分发、原参数及普通聊天，不依赖chat前缀 | M-10 | 不写数据库/队列 |
 | **F-55** | 指令大小写兼容 | `_letter_aliases` / `_strip_command` / `platform_policy.match_command` / `_auto_record_action` / `official_queue.parse_command` | 普通命令和自定义入口接受大小写混输，每条消息按对应标准指令分发一次 | M-03、M-10、F-42 | 沿用原指令的数据操作 |
-| **F-56** | `/绑定MC`、`/解绑MC`、`/我的MC`、`/MC` | `_mc_command`、`mc_arena.MCClient`、`chart.make_mc_image` | 主群内绑定或切换本队唯一的个人 MC ID，查询累计及本月战绩、本月 D.P 走势，查询按群排队、按实例限制历史请求频率 | M-02、M-03、M-10、M-11 | mc_bindings、mc_profiles、mc_battles、mc_player_battles |
+| **F-56** | `/绑定MC`、`/解绑MC`、`/我的MC`、`/MC` | `_mc_command`、`mc_arena.MCClient`、`chart.make_mc_image` | 在主群绑定或切换个人 MC ID，跨队共享，查询累计及本月战绩、本月 D.P 走势，查询按群排队、按实例限制历史请求频率 | M-02、M-03、M-10、M-11 | mc_bindings、mc_profiles、mc_battles、mc_player_battles |
 | **F-57** | WebUI「MC 对局」 | `WebManagement.mc_battles`、`Database.get_webui_mc_battles`、`loadMC` | AstrBot 管理员只读查询 MC 对局，按双方账号或月份筛选、按时间排序、分页 | M-08、M-09、M-11 | mc_battles、mc_player_battles |
 | **F-42** | 平台默认权限／平台指令配置 | platform_policy / PlatformCommandPermissionFilter / official_queue_cmd | QQ官方、SnowLuma/OneBot及其他平台默认配置直接展示并可编辑，连接专属规则首个精确匹配优先；前置静默过滤、动态轮次和AI工具共用权限，其他插件保留 | M-10、M-11 | 插件配置，无SQL或队列迁移 |
 | **F-43** | `/呼叫全体` / 呼叫全体按钮 | OneBotCallAll / _call_all_onebot / WaitingQueues.execute / F-52 | 默认由SnowLuma发送原生@全体友谊邀请，官方文字命令默认静默；按钮改为回调无@，详见F-52；同群30分钟持久化冷却，成功回执后存档，失败／超时／取消不占冷却且不补发；手动开放官方时保留原面板与隐藏按钮规则 | M-01、M-10 | 独立onebot_call_all.json版本1；原官方JSONv2可选call_all_until，无SQL迁移 |
@@ -985,7 +994,7 @@ year = now.year - 1 if month > now.month else now.year
 | **F-53** | `/更新先行包 [官网补丁链接]`、`/下载先行包`、后台「先行包」 | `update_superpre` / `download_superpre` / `SuperPrePackages` / `superpre_status` | OneBot 超管启动更新后从萌卡 CDN 流式拉取 `.ypk` 并校验发布缓存，后台管理员可查看进度。群内请求先发回执，再核对已发或待确认的当前补丁。文件仍在时提示查看，已删除时重新上传，查询失败时提示重试。分块传到 SnowLuma 并收到群文件回执后记为已发 | M-01、M-03、M-09、M-10、F-42 | `superpre/state.json` 与按 SHA-256 命名的补丁缓存，进度只存内存 |
 | **F-51** | 每日友谊胜场检查和日期更正 | friendly_audit / get_daily_friendly_counts / get_daily_friendly_reports / move_daily_friendly_report / ComparisonWebUI | 默认北京时间本月，按日期与对手统计双方各最多 3 胜。明细展示更正后的正文，按需查看提交原文。改期前检查目标日期双方预计胜场，保存时重新校验 | M-02、M-07、M-09、M-12、F-47、F-48 | 本地友谊 matches 比赛日期和指纹在同一事务更新 |
 | **F-50** | 一周会话与HTTPS访问 | WebAccounts / StandaloneFrontend / setup_report_https | 战队7天摘要会话跨重启恢复／持久撤销、管理员原Cookie及登录类型恢复、公网TLS保护、仅IP证书／代理配置生成 | M-10、F-47、F-48 | 原子JSON会话摘要；可选主机证书与Nginx配置，无schema变更 |
-| **F-49** | WebUI队伍／队员管理 | WebManagement / ComparisonWebUI / get_webui_teams / get_webui_members / get_webui_players | 仅核心后台身份，战队／管理员及群概览、管理员成员候选／可移除标签／单QQ手动兜底、角色资料／QQ与已有参赛ID绑定管理、只读查看本队 MC ID、搜索分页及并发修改检查 | M-02、M-03、M-10、F-48 | 复用team_admins/users/player_ids/mc_bindings及原身份锁；无schema迁移 |
+| **F-49** | WebUI用户／队伍／队员管理 | WebManagement / ComparisonWebUI / get_webui_users / get_webui_teams / get_webui_members / get_webui_players | 仅核心后台身份，战队／管理员及群概览、管理员成员候选／可移除标签／单QQ手动兜底、角色资料／QQ与已有参赛ID绑定管理、只读查看跨队共享的 MC ID、搜索分页及并发修改检查 | M-02、M-03、M-10、F-48 | 复用team_admins/users/player_ids/mc_bindings及原身份锁；无schema迁移 |
 | **F-48** | 战队管理员密码／QQ登录码 | WebAccounts / StandaloneFrontend / ComparisonWebUI / report_web_login | 管理员授权自动建号／旧名单补齐、本人私聊获取独立初始密码及8位一次性码、当前QQ授权战队全服务端检查、私有会话不兼容核心JWT、撤权及发送分包复核 | M-01、M-02、M-09、M-10、F-47 | web_accounts.json 凭据哈希／初始密钥及7天会话摘要；码仅内存；原team_admins只读，无schema迁移 |
 
 **共同约束：**
@@ -1203,7 +1212,7 @@ year = now.year - 1 if month > now.month else now.year
 | **改官机 OpenID 同步** | ① 核心 WebUI 管理员鉴权及选中战队 ② 增强插件公开 API 的 AppID 作用域、SnowLuma 群号和 QQ 核验 ③ 绑定事务、同 QQ 多角色的冲突校验和重复同步 ④ 已配对群设置读取与群禁用检查 ⑤ WebUI 回执、两处列表和安装文档 | 保留原身份关联、原角色和 QQ 归属，候选映射须先确认，呼叫全体沿用显式群映射 |
 | **改平台指令权限** | ① platform_policy 指令目录/别名/动作映射、可编辑协议默认及连接覆盖优先级 ② 构造期前置过滤与运行期防御过滤、队列及AI工具同权限 ③ schema 模板/选项与 README/本表/使用指南 ④ 多实例、参数异常、默认行为及真实框架分发验证 | 不绕过原角色/群权限，不改第三方处理器，不把连接ID当QQ号；新增指令同步目录 |
 | **改每日友谊胜场检查** | ① 主体战队跨群统计有效本地友谊整场 ② 汇总、明细和日期接口校验当前战队权限 ③ 原文展示、目标日双向胜场预览和保存时重查 ④ 日期和指纹同事务、更新后刷新汇总及明细 ⑤ 逻辑、鉴权、隔离 MySQL、SDK 浏览器和文档 | 双方各最多 3 胜。保存只允许改有效友谊战报的日期，提交原文保留，导出采用有效日期 |
-| **改网页队伍／队员管理** | ① require_master先于参数与DB、两种战队会话／匿名拒绝 ② 角色／ID本队范围与原身份锁、冲突／旧值核验／原子回滚、QQ变更撤销角色官方关联 ③ 名单自动建号与部分成功 ④ 管理Tab显隐、本队 MC ID 只读分行展示、分页搜索／空状态／移动端／切身份清数据、Pages与独立入口 ⑤ 隔离MySQL、API与实际SDK浏览器、README／指南 | 不将前端hidden当授权，不新增跨队认领或改历史战报；不自动建造参赛ID |
+| **改网页队伍／队员管理** | ① require_master先于参数与DB、两种战队会话／匿名拒绝 ② 角色／ID本队范围与原身份锁、冲突／旧值核验／原子回滚、QQ变更撤销角色官方关联 ③ 名单自动建号与部分成功 ④ 管理Tab显隐、跨队共享的 MC ID 只读分行展示、分页搜索／空状态／移动端／切身份清数据、Pages与独立入口 ⑤ 隔离MySQL、API与实际SDK浏览器、README／指南 | 不将前端hidden当授权，不新增跨队认领或改历史战报；不自动建造参赛ID |
 | **改战队网页登录** | ① 授权后自动建号／启动补齐／幂等不重置、初始密码恢复密钥及私聊提供／改密失效、加盐密码文件0600／原子落盘回滚、7天会话摘要及原子注销／改密撤销与重启恢复、独立高熵会话与一次性码、限流／过期／注销／重启／并发改密／卸载 ② OneBot私聊QQ证明与platform_policy/schema选项标签／帮助 ③ 当前team_admins授权、本地home_team／云端服务端归属、核对查询及历史／取消／下载、管理员目录、服务端重读／批次身份／每包复核 ④ ContextVar身份、核心JWT与战队会话隔离、账号管理仅原后台 ⑤ 公网TLS两端拒绝／IP证书及代理导出、三登录方式／Cookie／失效清数据／异步旧响应丢弃／不重放、实际SDK浏览器和隔离MySQL、文档 | 不信客户端角色／QQ／正文／scope，不将队名筛选当授权，不把密码账号停用当QQ授权撤销，不记录口令或原始码／会话 |
 | **改独立WebUI入口** | ① 自动挂载的冷启动／热安装／重载／卸载与兼容回退、静态白名单、SPA前路由顺序、原Pages保留 ② 同源固定插件API、AstrBot原账号及可选2FA、401不重放POST、退出清UI ③ 内存JWT/可选HttpOnly Cookie、内置沿用后台协议／导出站公开HTTP拒绝 ④ Nginx登录/退出/插件前缀白名单、SSH与HTTPS两模板 ⑤ 导出防覆盖/目录权限、真实Nginx浏览器验证、README/部署指南 | 不关闭插件鉴权、不导出凭据、不把筛选当战队授权、不自开插件服务端口 |
 | **改WebUI筛选/布局** | ① 本地/云端COUNT与分页ID前的筛选SQL、未知胜负口径 ② 核对任一侧命中保留整组、过滤后分页、统计/下载完整范围 ③ API参数校验与前端复位/作用域/异步序号 ④ 搜索/战报等宽、外置轨道、同排等高及固定滚动条槽位 ⑤ 实际MySQL和浏览器长短卡片/空数据/筛选计数/跳页/复制/发送回归 | 不只筛当前页，不把未知算负场，不把云端网站胜方替换为插件重算；控件不得再次占内容列，不动统计/提交指纹/人工发送标记 |
@@ -1238,7 +1247,7 @@ year = now.year - 1 if month > now.month else now.year
 | **改导出** | ① `parse_export_payload`（趋势复用时禁用类型识别）② `get_export_rows`（CSV/JSON 行）vs `get_reports_for_export`（合并转发）——**两条独立链路** ③ `report_to_text` ④ `filter_report_outcome` 的类型/发送状态/胜负/玩家筛选 ⑤ main 里的 CSV 表头 ⑥ 100 节点分批及帮助 | 两条链路常被当成一条改，结果"文件导出变了、转发没变"；引号里的类型关键字仍是 ID |
 | **改删除/撤销** | ① QQ 按 ID、原提交群、提交者或管理员身份校验 ② Web 以 ID、主体战队与当前管理员身份校验 ③ `_delete_report` 同事务锁定、读原文、显式删除 duels 与 matches ④ 原文回执、Web 确认和刷新、权限及并发回归 | 删除是物理删除，原文只有成功提交后返回，云端归档与已结算快照不受影响。 |
 | **改命令中的名字参数** | ① `command_args.py` ② main 绑定/解绑/管理/查ID/改名/战绩/踢馆/趋势/导出 ③ parser 导出参数 ④ lineup 排表/记录/追加轮次 ⑤ 测试和用户示例 | 不改数据库原始 ID；有空格/逗号/关键字时靠引号明确边界 |
-| **改用户/身份** | ① `users`/`player_ids` 表 ② `find_or_create_user` 的"一QQ一角色" ③ `claim_user_by_name` ④ `bind_player_to_user` / `unbind_player` ⑤ `resolve_role` ⑥ **所有依赖 COALESCE 的 SQL** | "一QQ一角色"是不变量，改绑定语义会连锁影响 6 处 |
+| **改用户/身份** | ① `accounts`/`users`/`player_ids` 表 ② `find_or_create_user` 的"一QQ一角色" ③ `claim_user_by_name` ④ `bind_player_to_user` / `unbind_player` ⑤ `resolve_role` ⑥ **所有依赖 COALESCE 的 SQL** | "一QQ一角色"是不变量，改绑定语义会连锁影响 6 处 |
 | **新增一个战报类型**（如「擂台」「车轮战」） | ① `parser` 加 `KIND_*` + 独立 `parse_xxx_report`（**不要改造 `parse_battle_report`**，友谊赛路径零改动）② `report_fingerprint` 把新 kind 写进 payload（友谊赛不进，见 §5-M12）③ `determine_match_winner` 开头按 `report.kind` 分流 ④ `stats` 加该类型唯一的判定/计分实现 ⑤ `database` 加该类型的取数函数（**注意按哪一侧取数**，踢馆就是 M-02 的例外）⑥ `main._is_report_text` / `_parse_chunk` / `split_reports` 的**首行识别标志**扩到新类型 ⑦ `lineup` 的还原与回执 ⑧ **`grep -n "FROM duels\|FROM matches" database.py`：每个既有的聚合查询都要决定**「要不要把这一类型算进去」，要排除就补 `AND m.kind = 'friendly'` ⑨ 导出两条链路 ⑩ 文档四处（本文件 §5 加 M-xx / §6 加 F-xx / README 功能与格式示例） | **⑧ 是本次最大的静默损坏风险点**（踢馆一次要动 18 处）。漏一处 → 新类型的数据会渗进友谊统计，"积分"列数值凭空调高，且**不会报错**。验收标准是"插入一份新类型的战报后，所有友谊查询逐字段不变"（§12） |
 
 ### 7.2 新增数据库字段的固定动作
@@ -1540,7 +1549,7 @@ WHERE d.score_a = 0 AND d.score_b = 0 AND m.winner <> ''
 | `test_main.py`、`test_platform_policy.py`、`test_official_queue.py` | 注册后的指令及别名和权限目录一致，ID 各种写法、自动记分开关、等车动作与车次编号、混合大小写参数保真及相似指令拒绝 |
 | `test_main.py` MC 指令升级 | 旧名单及顺序修复、保留手动设置、专属规则优先、全屏蔽、拒绝时不访问数据库或网络、本地绑定与重复提交、队列满或冷却期间绑定、无参数用法与调试日志脱敏 |
 | `test_mc_arena.py`、`test_main.py`、`test_database_stats.py` | MC 使用 MockTransport 和模拟时钟验证双方赛后积分、本月走势的月初边界、无对局、超过 100 场、部分页失败、横轴近似等距、最多五个、首尾必显和标签对齐、基本信息探测、增量翻页、重启回读、复合主键、真实 MySQL 双方去重及失败回滚、各群独立排队、历史间隔内可查资料、全局暂停和失败处理。另测群权限、官机身份、自助绑定、迁移重放及图片与文字输出 |
-| `test_web_management.py`、`test_report_archive_mysql.py` | 队员 MC ID 验证切换后只展示当前账号、同 QQ 跨战队隔离、未关联、解除绑定、更换 QQ 与管理员接口响应 |
+| `test_web_management.py`、`test_report_archive_mysql.py` | 队员 MC ID 验证切换后只展示当前账号、同 QQ 跨战队共享 MC 且角色隔离、未关联、解除绑定、更换 QQ 与管理员接口响应 |
 | `test_web_management.py`、`test_database_stats.py` | MC 对局管理接口验证管理员身份、查询参数、北京时间月界、双方去重、过滤后分页、索引迁移重放 |
 | `test_main.py` 战报提交回执 | 自动与显式提交、前置检查、引用读取、重复 ID、写库失败、原文空格、混合批次顺序与 SnowLuma 合并转发 |
 | `test_database_stats.py`、`test_main.py` 与 `test_team_webui.py` | 本地删除事务、群内本人按 ID 删除和撤销、他人和跨群限制、管理员授权与撤权、并发重复删除、对局清理、原文逐字返回与旧记录缺原文 |
@@ -1667,7 +1676,7 @@ v1.19.3 验证：**684 项通过、1 项跳过**。覆盖真实排表/记录/轮
 
 ## 13. 运维与版本
 
-- **版本号有三处，必须同步改**：`metadata.yaml` 的 `version`、`main.py` 的 `@register(..., "1.46.4")`、`README.md` 第 3 行的版本徽章（实际漏改的就是这一处）
+- **版本号有三处，必须同步改**：`metadata.yaml` 的 `version`、`main.py` 的 `@register(..., "1.47.0")`、`README.md` 第 3 行的版本徽章（实际漏改的就是这一处）
 - **部署**：插件目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`，管理面板启用（`requirements.txt` 自动装 `aiomysql`、`Pillow`）
 - **启动即迁移**：`initialize()` 建库建表 + 跑 `_init_schema` 迁移；迁移异常会导致全插件"数据库未连接"
 - **凭据**：MySQL 密码存于 `data/config/astrbot_plugin_battle_report_config.json`；本仓库是公开仓库，勿把生产凭据写入代码或提交

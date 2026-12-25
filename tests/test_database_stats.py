@@ -1861,36 +1861,33 @@ def test_official_identity_links_preserve_qq_and_can_replay_schema_migration():
     _with_db(ops)
 
 
-def test_mc_bindings_are_personal_team_scoped_and_survive_schema_replay():
+def test_mc_bindings_are_global_and_survive_schema_replay():
     async def run(db):
         await db._execute("DROP TABLE mc_bindings")
         await db._execute("UPDATE schema_version SET version = 23")
         await db._init_schema()
-        assert await db.get_mc_ids("KC", "123") == []
-        results = await asyncio.gather(*(db.bind_mc_id("KC", "123", "Ice Player") for _ in range(2)))
+        assert await db.get_mc_ids("123") == []
+        results = await asyncio.gather(*(db.bind_mc_id("123", "Ice Player") for _ in range(2)))
         assert set(results) == {MCBindingResult.CREATED, MCBindingResult.UNCHANGED}
         await db._execute("UPDATE mc_bindings SET created_at=1")
-        assert await db.bind_mc_id("KC", "123", "Ice Player") == MCBindingResult.UNCHANGED
+        assert await db.bind_mc_id("123", "Ice Player") == MCBindingResult.UNCHANGED
         assert (await db._query("SELECT created_at FROM mc_bindings"))[0]["created_at"] == 1
-        assert await db.bind_mc_id("KC", "123", "ice Player") == MCBindingResult.SWITCHED
-        assert await db.get_mc_ids("KC", "123") == ["ice Player"]
-        assert await db.bind_mc_id("KC", "123", "陆枫") == MCBindingResult.SWITCHED
+        assert await db.bind_mc_id("123", "ice Player") == MCBindingResult.SWITCHED
+        assert await db.get_mc_ids("123") == ["ice Player"]
+        assert await db.bind_mc_id("123", "陆枫") == MCBindingResult.SWITCHED
         await db._init_schema()
-        assert await db.get_mc_ids("KC", "123") == ["陆枫"]
-        assert not await db.unbind_mc_id("KC", "123", "ice Player")
-        assert await db.get_mc_ids("KC", "456") == await db.get_mc_ids("ATS", "123") == []
-        assert await db.bind_mc_id("ATS", "123", "独立账号") == MCBindingResult.CREATED
-        assert await db.bind_mc_id("KC", "456", "陆枫") == MCBindingResult.CREATED
-        assert not await db.unbind_mc_id("ATS", "123", "陆枫")
-        assert await db.unbind_mc_id("KC", "123", "陆枫")
-        assert not await db.unbind_mc_id("KC", "123", "陆枫")
-        assert await db.get_mc_ids("KC", "123") == []
-        assert await db.get_mc_ids("ATS", "123") == ["独立账号"]
-        assert await db.get_mc_ids("KC", "456") == ["陆枫"]
-        results = await asyncio.gather(*(db.bind_mc_id("KC", "123", name) for name in ("甲", "乙", "丙")))
+        assert await db.get_mc_ids("123") == ["陆枫"]
+        assert not await db.unbind_mc_id("123", "ice Player")
+        assert await db.get_mc_ids("456") == []
+        assert await db.bind_mc_id("456", "陆枫") == MCBindingResult.CREATED
+        assert await db.unbind_mc_id("123", "陆枫")
+        assert not await db.unbind_mc_id("123", "陆枫")
+        assert await db.get_mc_ids("123") == []
+        assert await db.get_mc_ids("456") == ["陆枫"]
+        results = await asyncio.gather(*(db.bind_mc_id("123", name) for name in ("甲", "乙", "丙")))
         assert results.count(MCBindingResult.CREATED) == 1
         assert results.count(MCBindingResult.SWITCHED) == 2
-        assert len(await db.get_mc_ids("KC", "123")) == 1
+        assert len(await db.get_mc_ids("123")) == 1
         assert not await db.get_user_by_qq("KC", "123")
         assert (await db._query("SELECT MAX(version) AS v FROM schema_version"))[0]["v"] == SCHEMA_VERSION
     _with_db(run)
@@ -1898,7 +1895,11 @@ def test_mc_bindings_are_personal_team_scoped_and_survive_schema_replay():
 
 def test_mc_v27_upgrade_keeps_latest_per_team_and_can_replay():
     async def run(db):
-        await db._execute("ALTER TABLE mc_bindings DROP PRIMARY KEY, ADD PRIMARY KEY (home_team,owner_id,mc_id)")
+        await db._execute("DROP TABLE mc_bindings")
+        await db._execute("""CREATE TABLE mc_bindings (
+            home_team VARCHAR(64), owner_id VARCHAR(192) COLLATE utf8mb4_bin,
+            mc_id VARCHAR(64) COLLATE utf8mb4_bin, created_at BIGINT,
+            PRIMARY KEY (home_team,owner_id,mc_id)) DEFAULT CHARSET=utf8mb4""")
         await db._execute("UPDATE schema_version SET version=26")
         for team, owner, name, created in (
             ("KC", "123", "old", 100), ("KC", "123", "Ice", 200), ("KC", "123", "ice", 200),
@@ -1909,18 +1910,18 @@ def test_mc_v27_upgrade_keeps_latest_per_team_and_can_replay():
         await db._execute("CREATE TABLE mc_bindings_v26_extra LIKE mc_bindings")
         await db._execute("INSERT INTO mc_bindings_v26_extra SELECT * FROM mc_bindings WHERE mc_id='old'")
         await db._init_schema()
-        assert await db.get_mc_ids("KC","123") == ["ice"]
-        assert await db.get_mc_ids("KC","456") == ["A"]
-        assert await db.get_mc_ids("FW","123") == ["other"]
+        assert await db.get_mc_ids("123") == ["ice"]
+        assert await db.get_mc_ids("456") == ["A"]
+        assert (await db._query("SELECT COUNT(*) n FROM mc_bindings_v28"))[0]["n"] == 3
         backup = await db._query("SELECT mc_id FROM mc_bindings_v26_extra")
         assert sorted(row["mc_id"] for row in backup) == ["Ice", "old", "older"]
         # 模拟主键已升级、版本号尚未写入。已切换或解绑的记录不能被备份覆盖。
-        assert await db.bind_mc_id("KC","123","Ice") == MCBindingResult.SWITCHED
-        assert await db.unbind_mc_id("KC","456","A")
+        assert await db.bind_mc_id("123","Ice") == MCBindingResult.SWITCHED
+        assert await db.unbind_mc_id("456","A")
         await db._execute("UPDATE schema_version SET version=26")
         await db._init_schema()
-        assert await db.get_mc_ids("KC","123") == ["Ice"]
-        assert await db.get_mc_ids("KC","456") == []
+        assert await db.get_mc_ids("123") == ["Ice"]
+        assert await db.get_mc_ids("456") == []
         assert (await db._query("SELECT COUNT(*) AS n FROM mc_bindings_v26_extra"))[0]["n"] == 3
     _with_db(run)
 
@@ -1931,12 +1932,12 @@ def test_mc_mysql_incremental_sync_both_players_and_reload():
     import mc_arena as mc
 
     async def run(db):
-        await db.bind_mc_id("KC", "123", "Alpha")
+        await db.bind_mc_id("123", "Alpha")
         for table in ("mc_player_battles", "mc_battles", "mc_profiles"):
             await db._execute(f"DROP TABLE {table}")
         await db._execute("UPDATE schema_version SET version=24")
         await db._init_schema()
-        assert await db.get_mc_ids("KC", "123") == ["Alpha"]
+        assert await db.get_mc_ids("123") == ["Alpha"]
         now = datetime(2026, 12, 20, 18, tzinfo=mc.BEIJING)
         month = now.date().replace(day=1)
 
@@ -2106,4 +2107,124 @@ def test_webui_mc_battles_deduplicates_and_filters_before_paging():
         assert (await db.get_webui_mc_battles("", None, None, 0, 30))["total"] == 6
         assert (await db.get_webui_mc_battles("", start, end, 0, 1, newest=True))["records"] == [row]
         assert (await db.get_webui_mc_battles("", start, end, 30, 30))["records"] == []
+    _with_db(run)
+
+
+def test_account_migration_v28_preserves_unclaimed_and_mc_only_and_replays():
+    async def run(db):
+        await db._execute("DROP TABLE mc_bindings")
+        await db._execute("""CREATE TABLE mc_bindings (
+            home_team VARCHAR(64), owner_id VARCHAR(192) COLLATE utf8mb4_bin,
+            mc_id VARCHAR(64) COLLATE utf8mb4_bin, created_at BIGINT,
+            PRIMARY KEY (home_team,owner_id)) DEFAULT CHARSET=utf8mb4""")
+        await db._execute("""INSERT INTO mc_bindings VALUES
+            ('KC','12345','Ice  Player',1), ('ATS','12345','Ice  Player',2),
+            ('KC','67890','陆枫',3), ('KC','other:12345','Other',4)""")
+        await db._execute("""INSERT INTO users (home_team,name,qq_id,created_at) VALUES
+            ('KC','红莲','12345',1), ('FW','红莲','',2), ('ATS','陆枫','12345',3),
+            ('A','未认领',NULL,4), ('KC','无MC','33333',5)""")
+        await db._execute("""INSERT INTO player_ids (home_team,player_name,user_id,created_at)
+                          SELECT home_team,'原有ID',id,0 FROM users WHERE home_team='FW'""")
+        await db._execute("UPDATE schema_version SET version=28")
+        await asyncio.gather(db._init_schema(), db._init_schema())
+        rows = await db._query("SELECT qq_id,account_id FROM users ORDER BY id")
+        assert rows[0]['account_id'] and rows[0]['account_id'] == rows[2]['account_id']
+        assert rows[1]['account_id'] is rows[3]['account_id'] is None
+        assert rows[4]['account_id'] and rows[4]['account_id'] != rows[0]['account_id']
+        assert (await db._query("SELECT user_id FROM player_ids"))[0]['user_id'] == 2
+        assert (await db.get_webui_users('',0,30))['total'] == 4
+        assert not (await db.get_webui_users('原有ID',0,30))['total']
+        assert await db.get_mc_ids('12345') == ['Ice  Player']
+        assert await db.get_mc_ids('other:12345') == ['Other']
+        assert await db.get_mc_ids('67890') == ['陆枫']
+        assert not (await db.get_webui_users('67890',0,30))['records'][0]['roles']
+        assert await db.unbind_mc_id('67890','陆枫')
+        assert await db.bind_mc_id('12345','切换') == MCBindingResult.SWITCHED
+        await db._execute("UPDATE schema_version SET version=28")
+        await db._init_schema()
+        assert await db.get_mc_ids('12345') == ['切换']
+        assert not await db.get_mc_ids('67890')
+        assert (await db._query('SELECT COUNT(*) n FROM mc_bindings_v28'))[0]['n'] == 4
+        assert await db._query("SELECT qq_id,account_id FROM users ORDER BY id") == rows
+    _with_db(run)
+
+
+def test_no_accounts_for_readers_reports_roster_and_failed_claims():
+    async def run(db):
+        await db.replace_teams("1", [("KC", ["甲","乙"])])
+        await _ins(db)
+        await db.get_home_team_record("KC")
+        await db.get_player_record("KC", "红莲")
+        await db.get_player_ranking("KC")
+        assert not await db.get_user_by_qq("KC","10001")
+        assert not await db.get_mc_ids("10001")
+        assert not await db.unbind_mc_id("10001","不存在")
+        assert (await db.bind_player_to_self("KC","不存在","10001"))[0] == "not_found"
+        uid = await db.find_or_create_user("KC", "未认领")
+        await db.bind_player_to_user("KC", "红莲", uid)
+        await db.save_webui_member("ATS", "未认领", "")
+        assert not (await db.get_webui_users('',0,30))['records']
+        assert (await db.bind_player_to_self("KC","红莲","10001"))[0] == "ok"
+        assert (await db.bind_player_to_self("KC","红莲","10002"))[0] == "claimed_else"
+        assert (await db.claim_user_by_name("ATS","未认领","10001"))[0] == "ok"
+        data = await db.get_webui_users("红莲",0,30)
+        assert data['total'] == 1 and len(data['records'][0]['roles']) == 2
+        assert (await db.get_webui_users('',0,30))['total'] == 1
+    _with_db(run)
+
+
+def test_shared_account_concurrency_history_and_team_membership():
+    async def run(db):
+        kc, ats, _ = await asyncio.gather(
+            db.save_webui_member('KC','云 玩家','12345'),
+            db.find_or_create_user('ATS','陆枫','12345'),
+            db.bind_mc_id('12345','Ice  Player'))
+        await db.bind_player_to_user('KC', '初始 ID', int(kc))
+        await db.bind_player_to_user('ATS', '另一个 ID', ats)
+        await db.import_official_bindings('KC', [], [('101','MemberA',int(kc),'12345')])
+        for q in ('','12345','Ice  Player','ATS','云 玩家','初始 ID','另一个 ID'):
+            data = await db.get_webui_users(q,0,1)
+            assert data['total'] == 1
+            user = data['records'][0]
+            assert {r['team']: r['players'] for r in user['roles']} == {'KC':['初始 ID'],'ATS':['另一个 ID']}
+            assert user['official_ids'] == [dict(appid='101',openid='MemberA')]
+            assert user['mc_id'] == 'Ice  Player' and not user['history']
+        assert not (await db.get_webui_users('',1,1))['records']
+        with pytest.raises(ValueError):
+            await db.save_webui_member("KC","其他人","12345")
+        await db.save_webui_member('KC','新用户','20002',user_id=int(kc),
+                                   expected=dict(name='云 玩家',qq_id='12345'))
+        await db.bind_player_to_user('KC', '新 ID', int(kc))
+        old = (await db.get_webui_users('12345',0,1))['records'][0]
+        assert old['id'] == user['id'] and not old['official_ids']
+        assert len(old['roles']) == 1 and old['roles'][0]['team'] == 'ATS'
+        assert old['history'][0]['players'] == ['初始 ID'] and old['history'][0]['name'] == '云 玩家'
+        assert (await db.get_webui_users('初始 ID',0,1))['total'] == 2
+        new = (await db.get_webui_users('新 ID',0,1))['records'][0]
+        assert new['owner_id'] == '20002' and not new['mc_id'] and not new['history']
+        assert await db.get_mc_ids('12345') == ['Ice  Player']
+        await db.save_webui_member('KC','新用户','',user_id=int(kc),
+                                   expected=dict(name='新用户',qq_id='20002'))
+        assert (await db._query("SELECT account_id FROM users WHERE id=%s",(kc,)))[0]['account_id'] is None
+        assert (await db.get_webui_users('',0,10))['total'] == 2
+    _with_db(run)
+
+
+def test_global_account_rollback_no_phantom_users():
+    async def run(db):
+        from pymysql.err import OperationalError
+        await db._execute("""CREATE TRIGGER reject_mc BEFORE INSERT ON mc_bindings
+                             FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test rollback'""")
+        with pytest.raises(OperationalError, match='test rollback'):
+            await db.bind_mc_id("10001", "拒绝写入")
+        assert not await db._query("SELECT * FROM accounts")
+        uid = int(await db.save_webui_member('KC','红莲','10001'))
+        await db._execute("""CREATE TRIGGER reject_change BEFORE UPDATE ON users
+                             FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test rollback'""")
+        with pytest.raises(OperationalError, match='test rollback'):
+            await db.save_webui_member('KC','新角色','20002',user_id=uid,
+                                       expected=dict(name='红莲',qq_id='10001'))
+        data = await db.get_webui_users('',0,10)
+        assert data['total'] == 1
+        assert data['records'][0]['owner_id'] == '10001' and not data['records'][0]['history']
     _with_db(run)

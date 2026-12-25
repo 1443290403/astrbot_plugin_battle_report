@@ -36,7 +36,7 @@ except ImportError:  # 单元测试以顶层模块方式导入 database
     )
     from friendly_audit import friendly_date_projection, friendly_side
 
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 
 _DB_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
@@ -89,6 +89,14 @@ def _sanitize_db_name(db: str) -> str:
     if not _DB_NAME_RE.match(db):
         raise ValueError(f"非法数据库名: {db}")
     return db
+
+
+_MC_BINDING_COLUMNS = """(
+    account_id BIGINT NOT NULL PRIMARY KEY,
+    mc_id VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+    created_at BIGINT NOT NULL,
+    FOREIGN KEY (account_id) REFERENCES accounts(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"""
 
 
 class Database:
@@ -151,7 +159,8 @@ class Database:
 
     async def _init_schema(self) -> None:
         assert self.pool is not None
-        async with self.pool.acquire() as conn:
+        # 多个实例同时启动时，不能交错回填、切换新旧绑定表。
+        async with self._locked_connection(f"battle-report:schema:{self.db}", "数据库升级繁忙，请稍后重试") as conn:
             async with conn.cursor() as cur:
                 # 建表（幂等）
                 await cur.execute(
@@ -553,16 +562,29 @@ class Database:
                         UNIQUE KEY uk_official_group (appid, group_id)
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"""
                 )
-                # v27：同一战队内每人只有一个当前 MC ID。
+                # v29：全局用户及其 MC 绑定，不创建未认领角色的账号。
+                # owner_id 为原 QQ，其他平台沿用平台前缀，防止同号串绑。
                 await cur.execute(
-                    """CREATE TABLE IF NOT EXISTS mc_bindings (
-                        home_team VARCHAR(64) NOT NULL,
-                        owner_id VARCHAR(192) COLLATE utf8mb4_bin NOT NULL,
-                        mc_id VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
-                        created_at BIGINT NOT NULL,
-                        PRIMARY KEY (home_team, owner_id)
+                    """CREATE TABLE IF NOT EXISTS accounts (
+                        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                        owner_id VARCHAR(192) COLLATE utf8mb4_bin NOT NULL UNIQUE,
+                        created_at BIGINT NOT NULL
                     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"""
                 )
+                await cur.execute(
+                    """CREATE TABLE IF NOT EXISTS account_role_history (
+                        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                        account_id BIGINT NOT NULL,
+                        user_id BIGINT NOT NULL,
+                        home_team VARCHAR(64) NOT NULL,
+                        name VARCHAR(64) NOT NULL,
+                        players JSON NOT NULL,
+                        detached_at BIGINT NOT NULL,
+                        INDEX idx_account_history (account_id, id),
+                        FOREIGN KEY (account_id) REFERENCES accounts(id)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"""
+                )
+                await cur.execute("CREATE TABLE IF NOT EXISTS mc_bindings " + _MC_BINDING_COLUMNS)
                 # v25：公开竞技资料、唯一对局、已同步的个人月度对局范围。
                 await cur.execute(
                     """CREATE TABLE IF NOT EXISTS mc_profiles (
@@ -623,8 +645,59 @@ class Database:
                                      AND b.winner IN (b.usernamea,b.usernameb)
                                )"""
                     )
+                if current < 29:
+                    await ensure_column("users", "account_id",
+                                        "BIGINT NULL, ADD FOREIGN KEY (account_id) REFERENCES accounts(id)")
+                    if await column_exists("users", "qq_id"):
+                        await cur.execute(
+                            """INSERT INTO accounts (owner_id,created_at)
+                               SELECT DISTINCT qq_id, UNIX_TIMESTAMP() FROM users
+                               WHERE TRIM(qq_id) <> ''
+                               ON DUPLICATE KEY UPDATE id=accounts.id"""
+                        )
+                        await cur.execute(
+                            """UPDATE users u JOIN accounts a ON a.owner_id=u.qq_id
+                               SET u.account_id=a.id WHERE u.account_id IS NULL"""
+                        )
+                    if await column_exists("users", "home_team"):
+                        # 老库可能已有同队同 QQ 的多条记录。保留原始归属，未认领角色允许多个 NULL。
+                        await cur.execute(
+                            """SELECT COUNT(*) FROM information_schema.STATISTICS
+                               WHERE table_schema=DATABASE() AND table_name='users'
+                               AND index_name='uk_account_team'"""
+                        )
+                        if not (await cur.fetchone())[0]:
+                            await cur.execute(
+                                """SELECT 1 FROM users WHERE account_id IS NOT NULL
+                                   GROUP BY account_id,home_team HAVING COUNT(*)>1 LIMIT 1"""
+                            )
+                            if not await cur.fetchone():
+                                await cur.execute("ALTER TABLE users ADD UNIQUE KEY uk_account_team (account_id,home_team)")
+                    if await column_exists("mc_bindings", "home_team"):
+                        await self._migrate_global_mc(cur)
                 if current < SCHEMA_VERSION:
                     await cur.execute("INSERT INTO schema_version (version) VALUES (%s)", (SCHEMA_VERSION,))
+
+    @staticmethod
+    async def _migrate_global_mc(cur):
+        """先构建新表，再原子换名。版本号写入前中断也不会从备份复活已解绑的账号。"""
+        await cur.execute(
+            """INSERT INTO accounts (owner_id,created_at)
+               SELECT DISTINCT owner_id, UNIX_TIMESTAMP() FROM mc_bindings
+               WHERE TRIM(owner_id) <> ''
+               ON DUPLICATE KEY UPDATE id=accounts.id"""
+        )
+        await cur.execute("CREATE TABLE IF NOT EXISTS mc_bindings_v29_new " + _MC_BINDING_COLUMNS)
+        await cur.execute("DELETE FROM mc_bindings_v29_new")
+        await cur.execute(
+            """INSERT INTO mc_bindings_v29_new (account_id,mc_id,created_at)
+               SELECT a.id,b.mc_id,b.created_at FROM accounts a JOIN (
+                   SELECT owner_id, mc_id, created_at, ROW_NUMBER() OVER (
+                       PARTITION BY owner_id ORDER BY created_at DESC, mc_id DESC
+                   ) AS rn FROM mc_bindings
+               ) b ON b.owner_id=a.owner_id AND b.rn=1"""
+        )
+        await cur.execute("RENAME TABLE mc_bindings TO mc_bindings_v28, mc_bindings_v29_new TO mc_bindings")
 
     @staticmethod
     async def _migrate_single_mc_binding(cur):
@@ -1093,6 +1166,60 @@ class Database:
             row['player_count']=sum(r['n'] for r in players if same(r['home_team'],team))
         return dict(total=total,records=rows)
 
+    async def get_webui_users(self, keyword: str, offset: int, limit: int) -> dict:
+        """先按全局用户分页，再批量读取整页的角色、参赛 ID、历史与有效的官机身份。"""
+        source = " FROM accounts a LEFT JOIN mc_bindings b ON b.account_id=a.id"
+        params = ()
+        if keyword:
+            source += """
+                WHERE LOCATE(%s,a.owner_id)>0 OR LOCATE(%s,b.mc_id)>0 OR EXISTS (
+                    SELECT 1 FROM users u LEFT JOIN player_ids p
+                         ON p.user_id=u.id AND p.home_team=u.home_team
+                    WHERE u.account_id=a.id AND (LOCATE(%s,u.name)>0 OR LOCATE(%s,u.home_team)>0
+                                                OR LOCATE(%s,p.player_name)>0)
+                ) OR EXISTS (
+                    SELECT 1 FROM account_role_history h
+                    WHERE h.account_id=a.id AND (LOCATE(%s,h.name)>0 OR LOCATE(%s,h.home_team)>0
+                        OR EXISTS (SELECT 1 FROM JSON_TABLE(h.players,'$[*]'
+                            COLUMNS (player VARCHAR(64) PATH '$')) past WHERE LOCATE(%s,past.player)>0))
+                )"""
+            params = (keyword,) * 8
+        total = (await self._query("SELECT COUNT(*) AS n" + source, params))[0]["n"]
+        rows = await self._query("SELECT a.id,a.owner_id,b.mc_id" + source +
+                                 " ORDER BY a.id LIMIT %s OFFSET %s", (*params, limit, offset))
+        if not rows:
+            return dict(total=total, records=[])
+        accounts = {row["id"]: dict(id=str(row["id"]), owner_id=row["owner_id"], mc_id=row["mc_id"],
+                                    roles=[], history=[], official_ids=[]) for row in rows}
+        ids = tuple(accounts)
+        slots = ",".join(["%s"] * len(ids))
+        roles = {}
+        for row in await self._query(
+            f"""SELECT u.account_id,u.id,u.home_team,u.name,p.player_name
+                FROM users u LEFT JOIN player_ids p ON p.user_id=u.id AND p.home_team=u.home_team
+                WHERE u.account_id IN ({slots}) ORDER BY u.id,p.id""", ids
+        ):
+            uid = row["id"]
+            if uid not in roles:
+                roles[uid] = dict(id=str(uid), team=row["home_team"], name=row["name"], players=[])
+                accounts[row["account_id"]]["roles"].append(roles[uid])
+            if row["player_name"] is not None:
+                roles[uid]["players"].append(row["player_name"])
+        for row in await self._query(
+            f"""SELECT account_id,home_team,name,players,detached_at FROM account_role_history
+                WHERE account_id IN ({slots}) ORDER BY id DESC""", ids
+        ):
+            accounts[row["account_id"]]["history"].append(dict(
+                team=row["home_team"], name=row["name"], players=json.loads(row["players"]),
+                detached_at=row["detached_at"]))
+        for row in await self._query(
+            f"""SELECT u.account_id,o.appid,o.openid FROM official_user_accounts o
+                JOIN users u ON u.id=o.user_id AND u.qq_id=o.qq_id
+                WHERE u.account_id IN ({slots}) ORDER BY o.appid""", ids
+        ):
+            accounts[row["account_id"]]["official_ids"].append(dict(appid=row["appid"], openid=row["openid"]))
+        return dict(total=total, records=list(accounts.values()))
+
     async def get_webui_members(self, home_team: str, keyword: str, offset: int, limit: int) -> dict:
         where="""u.home_team=%s AND (LOCATE(%s,u.name)>0 OR LOCATE(%s,u.qq_id)>0 OR EXISTS
             (SELECT 1 FROM player_ids p WHERE p.home_team=u.home_team AND p.user_id=u.id AND LOCATE(%s,p.player_name)>0))"""
@@ -1108,10 +1235,11 @@ class Database:
             official_users = await self._query(f"""SELECT a.qq_id,a.appid,a.openid FROM official_user_accounts a
                 JOIN users u ON u.id = a.user_id AND u.qq_id = a.qq_id
                 WHERE a.qq_id IN ({slots}) ORDER BY a.appid""", qq_ids)
-            # 与 /我的MC 一样，按本队和原 QQ 读取个人绑定，整页一次查询。
+            # 与 /我的MC 同源，跨队共享。这里只读当前页角色已关联的身份。
             bindings = await self._query(
-                f"""SELECT owner_id,mc_id FROM mc_bindings
-                    WHERE home_team=%s AND owner_id<>'' AND owner_id IN ({slots})""", (home_team, *qq_ids))
+                f"""SELECT a.owner_id,b.mc_id FROM accounts a
+                    JOIN mc_bindings b ON b.account_id=a.id
+                    WHERE a.owner_id IN ({slots})""", qq_ids)
             # 保持已有 WebUI 的数组格式，长度为 0 或 1。
             mc_by_qq = {b['owner_id']: [b['mc_id']] for b in bindings}
             for row in rows:
@@ -1145,16 +1273,27 @@ class Database:
             await cur.execute('SELECT id FROM users WHERE home_team=%s AND (name=%s OR (%s<>\'\' AND qq_id=%s)) AND id<>%s',
                               (home_team,name,qq_id,qq_id,user_id or 0))
             if await cur.fetchone():raise ValueError('该战队已有同名角色或该QQ已绑定其他角色。')
+            account_id = await self._ensure_account(cur, qq_id) if qq_id else None
             if user_id is None:
-                await cur.execute('INSERT INTO users (home_team,name,qq_id,created_at) VALUES (%s,%s,%s,%s)',
-                                  (home_team,name,qq_id,int(time.time())))
+                await cur.execute(
+                    'INSERT INTO users (home_team,name,qq_id,account_id,created_at) VALUES (%s,%s,%s,%s,%s)',
+                    (home_team,name,qq_id,account_id,int(time.time())))
                 user_id=cur.lastrowid
             else:
                 if old['qq_id']!=qq_id:
+                    # 换绑时保存当时的角色与参赛 ID，不能把后续新主人的 ID 算在旧用户身上。
+                    await cur.execute(
+                        """INSERT INTO account_role_history
+                           (account_id,user_id,home_team,name,players,detached_at)
+                           SELECT u.account_id,u.id,u.home_team,u.name,
+                                  COALESCE((SELECT JSON_ARRAYAGG(p.player_name) FROM player_ids p
+                                            WHERE p.home_team=u.home_team AND p.user_id=u.id), JSON_ARRAY()), %s
+                           FROM users u WHERE u.id=%s AND u.account_id IS NOT NULL""",
+                        (int(time.time()),user_id))
                     await cur.execute('DELETE FROM official_link_requests WHERE user_id=%s',(user_id,))
                     await cur.execute('DELETE FROM official_user_accounts WHERE user_id=%s',(user_id,))
-                await cur.execute('UPDATE users SET name=%s,qq_id=%s WHERE home_team=%s AND id=%s',
-                                  (name,qq_id,home_team,user_id))
+                await cur.execute('UPDATE users SET name=%s,qq_id=%s,account_id=%s WHERE home_team=%s AND id=%s',
+                                  (name,qq_id,account_id,home_team,user_id))
             return str(user_id)
 
     async def set_webui_player_owner(self, home_team: str, player: str, user_id: int | None, *, expected_owner: int | None) -> None:
@@ -1174,14 +1313,35 @@ class Database:
         """同战队身份操作串行化（含多进程），并在一笔事务里完成校验和写入。"""
         name = f"battle-report:identity:{self.db}:{home_team.casefold()}"
         async with self._locked_connection(name, "身份操作繁忙，请稍后重试") as conn:
-            async with conn.cursor(aiomysql.DictCursor) as cur:
-                await conn.begin()
-                try:
-                    yield cur
-                    await conn.commit()
-                except BaseException:
-                    await conn.rollback()
-                    raise
+            async with self._account_transaction(conn) as cur:
+                yield cur
+
+    @staticmethod
+    @asynccontextmanager
+    async def _account_transaction(conn):
+        async with conn.cursor(aiomysql.DictCursor) as cur:
+            await conn.begin()
+            try:
+                yield cur
+                await conn.commit()
+            except BaseException:
+                await conn.rollback()
+                raise
+
+    @staticmethod
+    async def _ensure_account(cur, owner_id: str) -> int:
+        """仅在确认写入归属后调用。不同队同时认领也复用同一行。"""
+        if not owner_id or not owner_id.strip():
+            raise ValueError("用户标识不能为空")
+        await cur.execute(
+            """INSERT INTO accounts (owner_id,created_at) VALUES (%s,%s)
+               ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)""", (owner_id, int(time.time())))
+        return cur.lastrowid
+
+    async def _attach_account(self, cur, user_id: int, qq_id: str):
+        account_id = await self._ensure_account(cur, qq_id)
+        await cur.execute("UPDATE users SET qq_id=%s,account_id=%s WHERE id=%s",
+                          (qq_id, account_id, user_id))
 
     async def _find_or_create_user(self, cur, home_team: str, name: str, qq_id: str) -> int:
         if qq_id:
@@ -1201,11 +1361,12 @@ class Database:
             if qq_id and row["qq_id"] and str(row["qq_id"]) != str(qq_id):
                 raise ValueError("该角色已被其他 QQ 认领")
             if qq_id and not row["qq_id"]:
-                await cur.execute("UPDATE users SET qq_id = %s WHERE id = %s", (qq_id, row["id"]))
+                await self._attach_account(cur, row["id"], qq_id)
             return row["id"]
+        account_id = await self._ensure_account(cur, qq_id) if qq_id else None
         await cur.execute(
-            "INSERT INTO users (home_team, name, qq_id, created_at) VALUES (%s, %s, %s, %s)",
-            (home_team, name, qq_id, int(time.time())),
+            "INSERT INTO users (home_team, name, qq_id, account_id, created_at) VALUES (%s, %s, %s, %s, %s)",
+            (home_team, name, qq_id, account_id, int(time.time())),
         )
         return cur.lastrowid
 
@@ -1241,7 +1402,7 @@ class Database:
                     return "bound_else", owner
                 if owner["qq_id"] and str(owner["qq_id"]) != str(qq_id):
                     return "claimed_else", owner
-                await cur.execute("UPDATE users SET qq_id = %s WHERE id = %s", (qq_id, owner["id"]))
+                await self._attach_account(cur, owner["id"], qq_id)
                 owner["qq_id"] = qq_id
                 return "ok", owner
             try:
@@ -1255,10 +1416,10 @@ class Database:
             await cur.execute("SELECT id, name, qq_id FROM users WHERE id = %s", (uid,))
             return "ok", await cur.fetchone()
 
-    async def get_mc_ids(self, home_team: str, owner_id: str) -> list[str]:
+    async def get_mc_ids(self, owner_id: str) -> list[str]:
         rows = await self._query(
-            "SELECT mc_id FROM mc_bindings WHERE home_team=%s AND owner_id=%s",
-            (home_team, owner_id),
+            """SELECT b.mc_id FROM accounts a JOIN mc_bindings b ON b.account_id=a.id
+               WHERE a.owner_id=%s""", (owner_id,),
         )
         return [row["mc_id"] for row in rows]
 
@@ -1358,22 +1519,25 @@ class Database:
                 await conn.rollback()
                 raise
 
-    async def bind_mc_id(self, home_team: str, owner_id: str, mc_id: str) -> MCBindingResult:
-        # 单条原子写入。先比较原账号再改名，相同 ID 重复提交不刷新绑定时间。
-        affected = await self._execute(
-            """INSERT INTO mc_bindings (home_team,owner_id,mc_id,created_at)
-               VALUES (%s,%s,%s,%s) AS new
-               ON DUPLICATE KEY UPDATE
-                 created_at=IF(mc_bindings.mc_id=new.mc_id,mc_bindings.created_at,new.created_at),
-                 mc_id=new.mc_id""",
-            (home_team, owner_id, mc_id, int(time.time())),
-        )
-        return MCBindingResult(affected)
+    async def bind_mc_id(self, owner_id: str, mc_id: str) -> MCBindingResult:
+        """全局绑定，无需战队角色；建号与切换要么同时提交，要么同时回滚。"""
+        assert self.pool is not None
+        async with self.pool.acquire() as conn, self._account_transaction(conn) as cur:
+            account_id = await self._ensure_account(cur, owner_id)
+            await cur.execute(
+                """INSERT INTO mc_bindings (account_id,mc_id,created_at)
+                   VALUES (%s,%s,%s) AS new
+                   ON DUPLICATE KEY UPDATE
+                     created_at=IF(mc_bindings.mc_id=new.mc_id,mc_bindings.created_at,new.created_at),
+                     mc_id=new.mc_id""",
+                (account_id, mc_id, int(time.time())),
+            )
+            return MCBindingResult(cur.rowcount)
 
-    async def unbind_mc_id(self, home_team: str, owner_id: str, mc_id: str) -> bool:
+    async def unbind_mc_id(self, owner_id: str, mc_id: str) -> bool:
         return bool(await self._execute(
-            "DELETE FROM mc_bindings WHERE home_team=%s AND owner_id=%s AND mc_id=%s",
-            (home_team, owner_id, mc_id),
+            """DELETE b FROM mc_bindings b JOIN accounts a ON a.id=b.account_id
+               WHERE a.owner_id=%s AND b.mc_id=%s""", (owner_id, mc_id),
         ))
 
     async def get_user_by_qq(self, home_team: str, qq_id: str) -> dict | None:
@@ -1632,7 +1796,7 @@ class Database:
             )
             if await cur.fetchone():
                 return "claimed_else", uid
-            await cur.execute("UPDATE users SET qq_id = %s WHERE id = %s", (qq_id, uid))
+            await self._attach_account(cur, uid, qq_id)
             return "ok", uid
 
     async def get_player_pool(self, home_team: str, keyword: str | None = None, limit: int = 50) -> list[str]:

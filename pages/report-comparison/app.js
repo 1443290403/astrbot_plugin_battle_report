@@ -261,7 +261,7 @@ function syncPageNumbers(state) {
   }
 }
 function syncSidePaging() {
-  if(['teams','members','superpre','mc'].includes(view)){$('side-prev').disabled=true;$('side-next').disabled=true;$('page-numbers').hidden=true;return;}
+  if(['teams','members','users','superpre','mc'].includes(view)){$('side-prev').disabled=true;$('side-next').disabled=true;$('page-numbers').hidden=true;return;}
   const state=pagingState(), {comparison,ready}=state, prefix = comparison ? '' : view==='audit'?'audit-':'library-';
   for (const direction of ['prev','next']) {
     const button = $(`side-${direction}`);
@@ -696,11 +696,16 @@ $('mc-prev').addEventListener('click', () => loadMC(mcOffset - mcPageSize));
 $('mc-next').addEventListener('click', () => loadMC(mcOffset + mcPageSize));
 
 function activateView(next) {
-  const management=['teams','members'].includes(next);
+  const management=['teams','members','users'].includes(next);
   const superpre = next === 'superpre';
   const masterView = management || superpre || next === 'mc';
   if (masterView && pageRole !== 'master') return;
   if (view === 'mc') clearMC();
+  if (view === 'users' || next === 'users') {
+    $('management-records').replaceChildren();
+    $('management-count').textContent = '';
+    $('management-pagination').hidden = $('management-empty').hidden = true;
+  }
   if($('original-report-dialog').open)closeOriginalReport();
   if($('delete-report-dialog').open)closeReportDelete();
   if (view === 'superpre') resetSuperpre();
@@ -732,11 +737,13 @@ function activateView(next) {
   }
   if(management){
     librarySequence++;$('management-keyword').value='';
-    $('management-title').textContent=view==='teams'?'队伍管理':'队员管理';
-    $('management-description').textContent=view==='teams'?'查看战队资料与绑定群，设置多名管理员。':'管理角色、QQ 号和参赛 ID，查看队员在本队绑定的 MC ID。';
+    const directory = view === 'users';
+    $('management-add').hidden = directory;
+    $('management-title').textContent=directory?'用户管理':view==='teams'?'队伍管理':'队员管理';
+    $('management-description').textContent=directory?'展开查看各队角色、参赛 ID 和历史关联。':view==='teams'?'查看战队资料与绑定群，设置多名管理员。':'管理角色、QQ 号和参赛 ID，查看队员跨队共享的 MC ID。';
     $('management-team-label').hidden=view!=='members';
     $('management-official-sync').hidden=view!=='members';
-    $('management-keyword').placeholder=view==='teams'?'搜索战队名':'搜索角色、QQ或参赛ID';
+    $('management-keyword').placeholder=directory?'搜索 QQ、MC ID、战队、角色或参赛 ID':view==='teams'?'搜索战队名':'搜索角色、QQ或参赛ID';
     $('management-add').textContent=view==='teams'?'设置管理员':'新增队员';
     if(view==='members' && !$('management-team').value)$('management-team').value=$('team').value;
     loadManagement();syncSidePaging();return;
@@ -1138,8 +1145,50 @@ function memberIds(label, ids, emptyText = '未绑定') {
   line.append(node('span', label, 'hint'), tags);
   return line;
 }
+function userDirectoryRow(user) {
+  const card = node('details', null, 'directory-user');
+  const summary = node('summary');
+  const identity = node('div');
+  const label = /^\d+$/.test(user.owner_id) ? 'QQ ' : '';
+  identity.append(node('strong', label + user.owner_id), node('small', '用户 #' + user.id, 'hint'));
+  const teams = [...new Set(user.roles.map(role => role.team))];
+  const playerCount = user.roles.reduce((n, role) => n + role.players.length, 0);
+  const mc = node('div', null, 'directory-mc');
+  mc.append(node('small', 'MC ID', 'hint'), node('span', user.mc_id || '未绑定'));
+  const membership = node('div', null, 'directory-teams');
+  for (const team of teams) membership.append(node('span', team, 'directory-team'));
+  if (!teams.length) membership.append(node('span', '暂无战队', 'hint'));
+  const toggle = node('span', null, 'directory-toggle');
+  toggle.append(node('span', '查看详情'), node('span', '收起详情'));
+  summary.append(identity, mc, membership, node('span', playerCount + ' 个参赛 ID', 'hint'), toggle);
+
+  const profile = node('div', null, 'directory-profile');
+  const addRole = role => {
+    const line = node('div', null, 'directory-role');
+    const name = node('div');
+    name.append(node('span', role.team, 'directory-team'), node('strong', role.name));
+    if (role.detached_at) {
+      const date = new Date(role.detached_at * 1000).toLocaleDateString('zh-CN', {timeZone:'Asia/Shanghai'});
+      name.append(node('span', date + ' 解除关联', 'hint'));
+    }
+    line.append(name, memberIds('参赛 ID', role.players));
+    profile.append(line);
+  };
+  profile.append(node('h3', '当前战队角色'));
+  if (!user.roles.length) profile.append(node('p', '尚未关联战队角色', 'hint'));
+  user.roles.forEach(addRole);
+  if (user.history.length) {
+    profile.append(node('h3','历史关联'));
+    user.history.forEach(addRole);
+  }
+  if (user.official_ids.length) appendOfficialIds(profile, '官机 OpenID', user.official_ids);
+  else profile.append(node('p', '官机 OpenID 未关联', 'hint'));
+  card.append(summary, profile);
+  return card;
+}
+
 async function loadManagement(){
-  if(pageRole!=='master' || !['teams','members'].includes(view))return;
+  if(pageRole!=='master' || !['teams','members','users'].includes(view))return;
   const version=++managementSequence,selected=view;
   $('management-refresh').disabled=true;$('management-add').disabled=!dbReady;
   $('management-prev').disabled=true;$('management-next').disabled=true;managementNotice();
@@ -1147,11 +1196,14 @@ async function loadManagement(){
   if(view==='members' && !team){$('management-records').replaceChildren();$('management-count').textContent='';$('management-pagination').hidden=true;managementNotice('请先选择战队喵。');$('management-refresh').disabled=false;return;}
   $('management-records').inert=true;$('management-records').setAttribute('aria-busy','true');
   try{
-    const data=await bridge.apiGet(`comparison/management/${view}`,{team,keyword:$('management-keyword').value.trim(),offset:managementOffset,limit:30});
+    const query = {keyword:$('management-keyword').value.trim(),offset:managementOffset,limit:30};
+    if (view === 'members') query.team = team;
+    const data=await bridge.apiGet(`comparison/management/${view}`, query);
     if(version!==managementSequence || view!==selected || pageRole!=='master')return;
     managementTotal=data.total;
-    $('management-count').textContent=`共 ${data.total} ${view==='teams'?'支战队':'名队员'}`;
+    $('management-count').textContent=`共 ${data.total} ${view==='teams'?'支战队':view==='users'?'名用户':'名队员'}`;
     $('management-records').replaceChildren(...data.records.map(row=>{
+      if (view === 'users') return userDirectoryRow(row);
       const card=node('article',null,'management-card'),body=node('div',null,'management-identity'),actions=node('div',null,'management-actions');
       if(view==='teams'){
         body.append(node('h3',row.team),node('p',`管理员：${row.admins.join('、') || '未设置'}`),node('p',`${row.member_count} 名角色 · ${row.player_count} 个参赛ID`,'hint'));
@@ -1206,7 +1258,7 @@ $('management-official-sync').addEventListener('click',async()=>{
 });
 $('management-prev').addEventListener('click',()=>{if(managementOffset){managementOffset-=30;loadManagement();}});
 $('management-next').addEventListener('click',()=>{if(managementOffset+30<managementTotal){managementOffset+=30;loadManagement();}});
-$('management-add').addEventListener('click',()=>{if(pageRole!=='master')return;if(view==='teams')openAdmin();else if($('management-team').value.trim())openMember({team:$('management-team').value.trim()});else managementNotice('请先选择战队喵。');});
+$('management-add').addEventListener('click',()=>{if(pageRole!=='master' || view==='users')return;if(view==='teams')openAdmin();else if($('management-team').value.trim())openMember({team:$('management-team').value.trim()});else managementNotice('请先选择战队喵。');});
 document.querySelectorAll('[data-close]').forEach(button=>button.addEventListener('click',()=>$(button.dataset.close).close()));
 function setAdminPickerMode(mode){
   if(mode!=='manual')$('management-admin-manual-qq').value='';
