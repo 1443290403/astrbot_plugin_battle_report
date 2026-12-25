@@ -1087,6 +1087,7 @@ def test_image_ranking_and_text_fallback_each_append_one_commentary(plugin_modul
     render = Mock(return_value=tmp_path / 'rank.png', side_effect=None if image_works else OSError('render failed'))
     monkeypatch.setattr(plugin_module.chart, 'make_ranking_image', render)
     results = asyncio.run(collect(obj.ranking(ev)))
+    assert render.call_args.kwargs['show_crest'] is False
     assert len(results) == 2 and results[1] == '云玩家表现稳健，继续积累对局喵。'
     assert isinstance(results[0], list) == image_works
     if image_works:
@@ -2646,6 +2647,7 @@ def record_image_fixture(mod, tmp_path, monkeypatch):
 @pytest.mark.parametrize('scope', ['team', 'player', 'role', 'self', 'multi_self'])
 def test_record_images_embed_same_period_and_correct_subject_trend(plugin_module, tmp_path, monkeypatch, scope):
     obj, renderer, agg = record_image_fixture(plugin_module, tmp_path, monkeypatch)
+    obj.config['show_chart_crest'] = True
     if scope == 'role':
         obj.db.resolve_role.return_value = {'user_name': '云玩家', 'players': ['示例 玩家', '萌新']}
     if scope == 'multi_self':
@@ -2658,6 +2660,7 @@ def test_record_images_embed_same_period_and_correct_subject_trend(plugin_module
         ev = event('/战绩'+name+' 七月')
         response = asyncio.run(collect(obj.record(ev)))
     args, kw = renderer.call_args
+    assert kw['show_crest'] is True
     assert args[1:3] == ('a队', '2026-07-01 至 2026-07-31')
     assert args[3] == plugin_module.stats.build_record_metrics(agg, team=scope == 'team')
     assert args[4] == [dict(date='2026-07-03', period_start='2026-07-02',
@@ -2973,6 +2976,17 @@ def test_default_export_with_only_raid_returns_no_match(plugin_module, tmp_path,
     obj.db.get_export_rows = AsyncMock(return_value=rows[1:])
     response = asyncio.run(collect(obj.export(event('/导出 '+fmt))))
     assert len(response) == 1 and '没有符合' in response[0]
+
+
+def test_trend_follows_crest_setting_on_each_request(plugin_module, tmp_path, monkeypatch):
+    obj, _, _ = record_image_fixture(plugin_module, tmp_path, monkeypatch)
+    render = Mock(return_value=tmp_path / 'trend.png')
+    monkeypatch.setattr(plugin_module.chart, 'make_trend_chart', render)
+    for setting in (None, True, False):
+        if setting is not None:
+            obj.config['show_chart_crest'] = setting
+        asyncio.run(collect(obj.trend(event('/趋势 云玩家 七月'))))
+    assert [call.kwargs['show_crest'] for call in render.call_args_list] == [False, True, False]
 
 
 @pytest.mark.parametrize('suffix', ['', ' 7'])
@@ -4758,6 +4772,7 @@ def test_mc_public_lookup_and_current_id_with_text_fallback(plugin_module, tmp_p
     make = Mock()
     monkeypatch.setattr(plugin_module.chart, 'make_mc_image', make)
     out = asyncio.run(collect(obj.query_mc(event('/mC "Ice  Player"'))))
+    assert make.call_args.kwargs['show_crest'] is False
     assert out[0] == '正在查询 MC 竞技场，请稍候喵。' and out[1][0].file.endswith('.png')
     obj._mc.report.assert_awaited_once_with('Ice  Player', group=('aiocqhttp', '', '100'))
     obj.db.get_mc_ids.assert_not_awaited()

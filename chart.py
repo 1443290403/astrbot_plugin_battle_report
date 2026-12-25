@@ -207,6 +207,7 @@ def _trend_image(
     scale: float = 1,
     *,
     framed: bool = False,
+    show_crest: bool = False,
 ):
     """生成内存中的趋势图，坐标轴由独立趋势图与战绩卡共用。"""
     from PIL import Image, ImageDraw
@@ -335,15 +336,15 @@ def _trend_image(
             draw.line((key_start, legend_y, key_end, legend_y), fill=color, width=2)
         legend_right = key_start - round(16 * scale)
 
-    if framed:
+    if framed and show_crest:
         _draw_crest(img, (margin_left, 42, width - margin_right, height - 50), opacity=0.17)
     return img
 
 
 def make_trend_chart(points: list[dict], title: str, out_path: Path,
-                     width: int = 960, height: int = 480) -> Path:
+                     width: int = 960, height: int = 480, *, show_crest: bool = False) -> Path:
     """保存独立趋势图；与战绩卡片复用同一绘图和坐标轴逻辑。"""
-    img = _trend_image(points, title, width, height, framed=True)
+    img = _trend_image(points, title, width, height, framed=True, show_crest=show_crest)
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     img.save(str(out_path))
@@ -374,7 +375,7 @@ def _mc_tick_indices(count: int) -> list[int]:
     return [(i * (count - 1) + 2) // 4 for i in range(5)]
 
 
-def make_mc_image(report, out_path: Path) -> Path:
+def make_mc_image(report, out_path: Path, *, show_crest: bool = False) -> Path:
     """MC 竞技场信笺。按对局先后绘制本人赛后 D.P，胜率直接取同一份统计。"""
     from PIL import Image, ImageDraw
 
@@ -449,7 +450,8 @@ def make_mc_image(report, out_path: Path) -> Path:
 
         for i, line in enumerate(notes):
             label(pad, bottom+16+i*30, line, small, _GAMES_INK if report.history.note else _MUTED_INK)
-        _draw_crest(image, (pad, 60, width - pad, height - 60), opacity=0.20)
+        if show_crest:
+            _draw_crest(image, (pad, 60, width - pad, height - 60), opacity=0.20)
         image.save(out_path)
     return out_path.resolve()
 
@@ -458,7 +460,7 @@ def make_record_images(title: str, home_team: str, period: str,
                        metrics: list[tuple[str, str]], points: list[dict], out_path: Path,
                        *, team: bool = False, players: list[str] | None = None,
                        details: list[tuple[str, list[tuple[str, str]]]] | None = None,
-                       trend_note: str | None = None) -> list[Path]:
+                       trend_note: str | None = None, show_crest: bool = False) -> list[Path]:
     """战绩与趋势同图，多 ID 时综合战绩与各 ID 横向对照，始终输出一张图。"""
     from PIL import Image, ImageDraw
 
@@ -585,8 +587,9 @@ def make_record_images(title: str, home_team: str, period: str,
                   font=body_font, fill=_MUTED_INK, anchor="mm")
     draw.text((width / 2, height - 43), "平局不计胜率 · 踢馆积分单独统计",
               font=small_font, fill=_MUTED_INK, anchor="mm")
-    metrics_bottom = header_h + metrics_h - (24 if details else gap)
-    _draw_crest(img, (pad, header_h, width - pad, metrics_bottom))
+    if show_crest:
+        metrics_bottom = header_h + metrics_h - (24 if details else gap)
+        _draw_crest(img, (pad, header_h, width - pad, metrics_bottom))
     img.save(out_path)
     img.close()
     return [out_path.resolve()]
@@ -602,6 +605,8 @@ def make_ranking_image(
     out_path: Path,
     max_rows: int | None = 30,
     panel: list[tuple[str, str]] | None = None,
+    *,
+    show_crest: bool = False,
 ) -> Path:
     """把排行单元格网格渲染成维多利亚信笺风格的 PNG 表格。
 
@@ -613,6 +618,7 @@ def make_ranking_image(
         max_rows: 最多渲染的数据行数，超出部分以省略行提示；传 None 则显示全部。
         panel: 可选的 `(指标, 数值)` 列表，由 `stats.build_team_panel` 生成。
             指标和数值分别作为两行，紧贴队员榜上方。
+        show_crest: 是否显示背景纹章，默认隐藏。
 
     Returns:
         保存后的绝对路径。
@@ -735,8 +741,9 @@ def make_ranking_image(
         draw_table(team_header, [team_values], team_widths, team_fonts, y, ["center"] * len(team_header))
     draw_table(rank_header, shown, rank_widths, rank_fonts, y + team_h, aligns, ranked=True)
     draw.rectangle((margin, y, right, y + team_h + rank_h), outline=_BORDER)
-    _draw_crest(img, (margin + 50, paper_margin_y + team_h, right - 50,
-                      y + team_h + rank_h - note_h), opacity=0.19)
+    if show_crest:
+        _draw_crest(img, (margin + 50, paper_margin_y + team_h, right - 50,
+                          y + team_h + rank_h - note_h), opacity=0.19)
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)

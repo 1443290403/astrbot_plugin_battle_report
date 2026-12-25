@@ -730,6 +730,12 @@
     "default": 3,
     "hint": "对局不足时不能提交；2 人赛制可调小"
   },
+  "show_chart_crest": {
+    "description": "显示背景纹章",
+    "type": "bool",
+    "default": false,
+    "hint": "在个人和战队战绩、排行、MC 战绩及独立趋势图中显示背景纹章。关闭时仍保留纸面四角花纹。"
+  },
   "trend_chart_width": {
     "description": "趋势图宽度（px）",
     "type": "int",

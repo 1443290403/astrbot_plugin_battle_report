@@ -425,18 +425,22 @@ def test_crest_only_tints_the_background_and_keeps_the_embedded_trend_clear(tmp_
     history = mc.History(mc.Results(1, 1), ((now, 1300), (now, 1320)))
     report = mc.Report("云玩家", mc.Profile(1320, 123, history.monthly), history, now)
 
-    def render(folder):
+    def render(folder, **options):
         chart.make_record_images("云玩家", "KC", "本月", metrics, points, folder / "player.png",
-                                 details=[("云玩家", metrics)])
-        chart.make_record_images("KC", "KC", "本月", metrics, points, folder / "team.png", team=True)
-        chart.make_ranking_image(cells, _aligns(cells), "排行", folder / "rank.png", panel=_panel())
-        chart.make_trend_chart(points, "趋势", folder / "trend.png")
-        chart.make_mc_image(report, folder / "mc.png")
+                                 details=[("云玩家", metrics)], **options)
+        chart.make_record_images("KC", "KC", "本月", metrics, points, folder / "team.png", team=True, **options)
+        chart.make_ranking_image(cells, _aligns(cells), "排行", folder / "rank.png", panel=_panel(), **options)
+        chart.make_trend_chart(points, "趋势", folder / "trend.png", **options)
+        chart.make_mc_image(report, folder / "mc.png", **options)
 
-    render(tmp_path / "decorated")
+    with monkeypatch.context() as hidden:
+        hidden.setattr(chart, "_crest_art", lambda path: pytest.fail("默认隐藏时不应加载纹章"))
+        render(tmp_path / "plain")
+    render(tmp_path / "decorated", show_crest=True)
     monkeypatch.setattr(chart, "_CREST", tmp_path / "missing.png")
-    render(tmp_path / "plain")
+    render(tmp_path / "fallback", show_crest=True)
     for name in ("player.png", "team.png", "rank.png", "trend.png", "mc.png"):
+        assert (tmp_path / "plain" / name).read_bytes() == (tmp_path / "fallback" / name).read_bytes()
         with Image.open(tmp_path / "decorated" / name) as actual, Image.open(tmp_path / "plain" / name) as plain:
             assert actual.size == plain.size
             diff = ImageChops.difference(actual, plain)

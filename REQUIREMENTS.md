@@ -1,6 +1,6 @@
 # 战队对战战报插件 —— 需求文档（REQUIREMENTS.md）
 
-> 对应版本：`1.46.3`｜数据库 `SCHEMA_VERSION = 28`｜每人每队一个 MC ID
+> 对应版本：`1.46.4`｜数据库 `SCHEMA_VERSION = 28`｜每人每队一个 MC ID
 > 代码基准：本目录（`battle-report/`）当前工作区
 
 ---
@@ -426,7 +426,7 @@ main.py                    命令入口 / 权限 / 平台消息收发 / 编排
 
 **维多利亚图表样式（v1.41.4）**。排行图、战绩卡和独立趋势图共用暖纸配色及 `_draw_victorian_border`。单层细线连接四角 `assets/victorian_corner.png` 的镜像卷叶纹。角花资源缺失时绘制单线框。标题优先使用中文衬线字体，表格用浅褐细线和米色标注汇总，趋势用墨蓝实线与灰褐虚线区分累计胜率和场次。内嵌趋势沿用战绩卡纸色及外框。`test_chart.py` 校验三种图片的单线底边、花纹外侧留白及队伍数据表与排名表紧贴。
 
-**战绩背景纹章（v1.46.3）**。个人与战队战绩、排行、MC 战绩及独立趋势图每张只印一枚蓝灰色雕刻纹章。底纹由 v1.46.2 的彩色素材按原像素亮度转色，以单一蓝灰色 `#344F70` 的透明度表达深浅，暗部叠加交叉排线，细节边缘减弱排线。构图和尺寸保持不变，纹章本身不加花边。纸面保留原有卷叶角花和细线，战绩卡内嵌趋势图不重复叠印。
+**战绩背景纹章（v1.46.4）**。个人与战队战绩、排行、MC 战绩及独立趋势图默认隐藏纹章。新装和升级时，配置项 `show_chart_crest` 缺失或为假均跳过纹章加载与绘制。只有开启「显示背景纹章」后，每张图才印一枚蓝灰色雕刻纹章。底纹由 v1.46.2 的彩色素材按原像素亮度转色，以单一蓝灰色 `#344F70` 的透明度表达深浅，暗部叠加交叉排线，细节边缘减弱排线。构图和尺寸保持不变，纹章本身不加花边。纸面保留原有卷叶角花和细线，战绩卡内嵌趋势图不重复叠印。
 
 `chart._draw_crest` 缓存一份 `assets/duelist_crest.png` 的 RGBA 数据，按可用区域等比缩放居中。仅在纸张和表格底色上叠印。战绩、排行、MC、独立趋势的最大不透明度分别为 23%、19%、20%、17%。素材缺失或无法读取时沿用无底纹样式。图表尺寸、数据口径、文本及 CSV / JSON 导出保持不变。
 
@@ -1505,6 +1505,7 @@ WHERE d.score_a = 0 AND d.score_b = 0 AND m.winner <> ''
 | `platform_command_profiles` | [] | F-42 连接专属命名配置：platform_ids/mode/allowed_commands，首个精确匹配优先于平台默认 |
 | `submit_requires_admin` | false | F-04，战报群内额外要求 `_is_manager`（含超管和本队管理员） |
 | `ranking_limit` | 10 | F-05 `全部` 分支的条数 |
+| `show_chart_crest` | false | 是否显示图表背景纹章，独立于信笺花纹 |
 | `ranking_image` | true | F-05 输出形态（关 → 文本表格） |
 | `ranking_image_max_rows` | 30 | F-05 `全部` 分支图片截断；**默认个人榜不截断** |
 | `ranking_ai_comment` | true | F-05 三类排行发出后追加自由点评；无数据/关闭时不调用模型 |
@@ -1666,7 +1667,7 @@ v1.19.3 验证：**684 项通过、1 项跳过**。覆盖真实排表/记录/轮
 
 ## 13. 运维与版本
 
-- **版本号有三处，必须同步改**：`metadata.yaml` 的 `version`、`main.py` 的 `@register(..., "1.46.3")`、`README.md` 第 3 行的版本徽章（实际漏改的就是这一处）
+- **版本号有三处，必须同步改**：`metadata.yaml` 的 `version`、`main.py` 的 `@register(..., "1.46.4")`、`README.md` 第 3 行的版本徽章（实际漏改的就是这一处）
 - **部署**：插件目录放到 `AstrBot/data/plugins/astrbot_plugin_battle_report`，管理面板启用（`requirements.txt` 自动装 `aiomysql`、`Pillow`）
 - **启动即迁移**：`initialize()` 建库建表 + 跑 `_init_schema` 迁移；迁移异常会导致全插件"数据库未连接"
 - **凭据**：MySQL 密码存于 `data/config/astrbot_plugin_battle_report_config.json`；本仓库是公开仓库，勿把生产凭据写入代码或提交

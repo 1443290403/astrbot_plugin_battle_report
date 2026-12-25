@@ -486,7 +486,7 @@ def _parse_chunk(chunk: str) -> "ParseResult":
     return parse_battle_report(chunk)
 
 
-@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.46.3")
+@register("battle_report", "RLotusX", "战队对战战报：排表、提交、排行、踢馆、趋势、导出", "1.46.4")
 class BattleReportPlugin(Star):
     def __init__(self, context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -542,6 +542,10 @@ class BattleReportPlugin(Star):
     @property
     def _debug_enabled(self) -> bool:
         return self.config.get("debug_mode") is True
+
+    @property
+    def _show_chart_crest(self) -> bool:
+        return self.config.get("show_chart_crest") is True
 
     def _migrate_superpre_defaults(self):
         """给升级前保存过原始默认配置的 OneBot 补上先行包指令。"""
@@ -2362,7 +2366,7 @@ class BattleReportPlugin(Star):
                 return
             try:
                 path = self.data_dir / "records" / f"mc_{uuid4().hex}.png"
-                await asyncio.to_thread(chart.make_mc_image, report, path)
+                await asyncio.to_thread(chart.make_mc_image, report, path, show_crest=self._show_chart_crest)
                 yield event.chain_result([Image.fromFileSystem(str(path))])
             except Exception:
                 logger.exception("MC 战绩图片生成失败，回退文字")
@@ -2973,7 +2977,8 @@ class BattleReportPlugin(Star):
                         aligns = stats.rank_aligns(len(cells[0]))
                         out = self.data_dir / "rankings" / f"rank_{uuid4().hex}.png"
                         path = await asyncio.to_thread(
-                            chart.make_ranking_image, cells, aligns, title, out, max_rows, panel
+                            chart.make_ranking_image, cells, aligns, title, out, max_rows, panel,
+                            show_crest=self._show_chart_crest,
                         )
                         result = event.chain_result([
                             Plain(f"{caption}："),
@@ -3187,7 +3192,8 @@ class BattleReportPlugin(Star):
             out = self.data_dir / "records" / f"record_{uuid4().hex}.png"
             paths = await asyncio.to_thread(
                 chart.make_record_images, display, home_team, period, metrics, points, out,
-                team=team, players=shown_players, details=details, trend_note=trend_note)
+                team=team, players=shown_players, details=details, trend_note=trend_note,
+                show_crest=self._show_chart_crest)
         except Exception:
             logger.exception("战绩图片生成失败，回退文字")
             lines = [f"📊 {display}（{home_team}）战绩喵～", period]
@@ -3339,6 +3345,7 @@ class BattleReportPlugin(Star):
                 out,
                 int(self.config.get("trend_chart_width", 960) or 960),
                 int(self.config.get("trend_chart_height", 480) or 480),
+                show_crest=self._show_chart_crest,
             )
             yield event.chain_result([
                 Plain(f"📈 {display} 的胜率走势喵～"),
