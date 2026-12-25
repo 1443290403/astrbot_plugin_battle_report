@@ -12,7 +12,7 @@ import zipfile
 def build(output_dir: Path) -> Path:
     repo = Path(__file__).resolve().parents[1]
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
-    # 模板和版本信息来自同一提交。标准线稿由用户原画替换，不保留同名条目。
+    # 模板和版本信息来自同一提交。内置底纹由用户原画替换，不保留同名条目。
     package = subprocess.check_output(
         ["git", "archive", "--format=zip", revision, "--", ".", ":!assets/duelist_crest.png"],
         cwd=repo,
